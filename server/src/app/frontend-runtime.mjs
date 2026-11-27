@@ -59,6 +59,7 @@ export function createFrontendRuntime({
     defaultRealtimeProvider, taskAnnouncementFactory, frontendToolSources,
     frontendToolSourcesReady, observers,
     memoryPresessionHandler, memoryAddHandler, memorySearchHandler, memorySyncRecall, formatRecalledMemory,
+    memoryWriteScope: {},
     memoryService, sessionDigests, notesStore,
     taskOperations, backendRuntime, backendAvailability,
     respondAuthorization, respondInput, permissionPolicy, realtimeFrontendFactory,

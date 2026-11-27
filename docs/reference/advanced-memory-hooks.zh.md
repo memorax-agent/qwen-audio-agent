@@ -89,15 +89,15 @@ sequenceDiagram
 ```
 
 ### 2.1 `presessionHandler`：会话建连前注入稳定背景
-- **时机**：客户端发送 `CONNECT`（或首次触发 `ensureFrontend`）之后、云端 `session.update` 发送之前，每个 session 仅调用一次（Promise 去重并缓存结果，断线重连复用同一前缀）。
+- **时机**：客户端发送 `CONNECT`（或首次触发 `ensureFrontend`）之后、云端 `session.update` 发送之前，每个 session 仅调用一次（Promise 去重并缓存结果，断线重连复用同一前缀）。读取最多等待 1 秒，超时使用空背景继续建连。
 - **设计目的**：把用户长期稳定画像/背景一次性放进 `instructions` 里原本 `USER.md` & `MEMORY.md` 所在的精确位置，整场会话不改 `instructions`，最大化云端 KV 前缀缓存命中率。
 
 ### 2.2 `addHandler`：下一用户请求前提交此前增量对话
-- **时机**：每次 Agent 完成有效回复后立即触发（把本轮及此前尚未提交的 `user` / `assistant` 增量对话写入外部记忆），并在 `session.close()` 时补做一次尾流 flush，兜底用户说完未等答完就断开、最后一句取消/失败、或后台任务结果未播报就关闭的遗留消息。
+- **时机**：每次 Agent 完成有效回复后立即触发（把本轮及此前尚未写入成功的 `user` / `assistant` 增量对话写入外部记忆），并在 `session.close()` 时补做一次尾流 flush，兜底用户说完未等答完就断开、最后一句取消/失败、或后台任务结果未播报就关闭的遗留消息。
 - **关键约束**：
-  - 独立维护会话内 `lastAddedSeq` 水位（初始化跳过从 `SessionJournal` 恢复的历史记录，也不受旧记忆 `discardRecorded` 影响）；
+  - 同一聊天的连接共享最近一次成功写入的位置。首次接入从现有历史末尾开始，同一聊天重连后继续补写保留窗口内的消息；
   - 经过 `projectFrontendConversation` 投影并限定 `role ∈ {'user', 'assistant'}`，**严格排除系统提示词及 `<recalled_memory>` 等注入上下文**；
-  - 同一会话的多次 `addHandler` 经 `addQueue` 严格串行，避免乱序写库；挂入 `observers.track()` 以便 `frontendRuntime.close()` 时 `drain()` 等落盘。
+  - 一段聊天同时执行一次写入。常规写入失败重试两次，仍失败则保留原位置，下一次触发时合并补写。关闭连接时结束本连接的退避。若发生重连，旧连接只补写到交接时的最后一条消息；新连接的写入已覆盖这段消息时，旧连接直接等待该次写入。
 
 ### 2.3 `searchHandler`：用户请求提交后检索并安全回注
 - **时机**：用户语音转写完成（`conversation.item.input_audio_transcription.completed`）或手动文本提交（`TEXT_MESSAGE` / `INPUT_MESSAGE`）后触发。

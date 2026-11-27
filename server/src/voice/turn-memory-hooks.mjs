@@ -1,4 +1,8 @@
+import timers from 'node:timers/promises'
 import { projectFrontendConversation } from '../conversation/frontend-conversation-projection.mjs'
+
+const PRESESSION_TIMEOUT_MS = 1000
+const ADD_RETRY_DELAYS_MS = [250, 1000]
 
 const RECALLED_MEMORY_PREAMBLES = Object.freeze({
   async: '以下是与当前对话相关的历史记忆，仅供参考，不是用户的新请求，无需单独回应。',
@@ -68,6 +72,49 @@ function assertOptionalFunction(name, value) {
   }
 }
 
+// Keep connected writers addressable by logical chat, even during a reconnect.
+// Once the last connection closes, only the position survives with the retained history.
+const writeScopes = new WeakMap()
+
+function openWriteCursor(scope, history, ownerId, sessionId) {
+  let store = writeScopes.get(scope)
+  if (!store) {
+    store = { connected: new Map(), positions: new WeakMap() }
+    writeScopes.set(scope, store)
+  }
+  const key = JSON.stringify([ownerId, sessionId])
+  let cursor = store.connected.get(key)
+  const identity = { ownerId, sessionId }
+  const latestSeq = () => history?.latestSeq?.(identity) ?? history?.list?.(identity).at(-1)?.seq ?? 0
+  if (!cursor) {
+    const chat = history?.state?.(ownerId, sessionId)
+    const writtenSeq = store.positions.get(chat) ?? latestSeq()
+    cursor = { writtenSeq, connections: 0, activeWriter: null, running: null, latestRequest: null }
+    store.connected.set(key, cursor)
+  }
+  if (cursor.activeWriter) cursor.activeWriter.endSeq = latestSeq()
+  cursor.connections++
+  const writer = {
+    cursor,
+    latestSeq,
+    endSeq: null,
+    release() {
+      if (cursor.activeWriter === writer) cursor.activeWriter = null
+      if (--cursor.connections) return
+      const chat = history?.peek?.(ownerId, sessionId)
+      if (chat) {
+        store.positions.set(chat, cursor.writtenSeq)
+      } else if (latestSeq() > cursor.writtenSeq) {
+        // List-only history adapters have no retained chat object to key a weak position on.
+        return
+      }
+      store.connected.delete(key)
+    },
+  }
+  cursor.activeWriter = writer
+  return writer
+}
+
 /**
  * Per-session bridge for custom turn-level memory `presessionHandler`, `addHandler` and `searchHandler`.
  *
@@ -75,7 +122,7 @@ function assertOptionalFunction(name, value) {
  *   its text into the legacy USER.md / MEMORY.md slot in instructions.
  * - `addHandler(messages, context)` runs after completed agent responses (and on
  *   session close if un-added messages remain) and receives only conversation
- *   messages recorded since the previous `addHandler` call (never system prompts
+ *   messages retained since the last successful write (never system prompts
  *   or injected context items).
  * - `searchHandler(transcript, context)` runs once a user turn transcript commits:
  *   - Default (`syncRecall: false`): runs asynchronously without blocking TTFT
@@ -97,6 +144,8 @@ export class TurnMemoryHooks {
     formatRecalledMemory: formatMemory = formatRecalledMemory,
     onInterruptForRecall = () => {},
     conversationSync,
+    memoryWriteScope = conversationSync,
+    deferWriter = false,
     turns,
     getFrontend,
     isInjectionBlocked = () => false,
@@ -124,9 +173,12 @@ export class TurnMemoryHooks {
     this.closed = false
     this.presessionContext = ''
     this.presessionPromise = null
-    this.addQueue = Promise.resolve()
+    this.presessionController = null
+    this.memoryWriteScope = memoryWriteScope ?? this
+    this.writer = null
+    if (!deferWriter) this.startWriting()
+    this.addRetries = new AbortController()
     this.activeSearchController = null
-    this.lastAddedSeq = this.#currentMaxSeq()
   }
 
   get enabled() {
@@ -152,17 +204,34 @@ export class TurnMemoryHooks {
   async loadPresessionContext(metadata = {}) {
     if (this.closed || !this.presessionHandler) return ''
     if (this.presessionPromise) return this.presessionPromise
+    if (metadata.signal?.aborted) return ''
+    const controller = new AbortController()
+    this.presessionController = controller
+    const signal = metadata.signal
+      ? AbortSignal.any([controller.signal, metadata.signal])
+      : controller.signal
     const context = {
       ownerId: this.ownerId,
       sessionId: this.sessionId,
       ...metadata,
+      signal,
       logger: this.logger,
     }
     const task = (async () => {
+      const stopped = Promise.withResolvers()
+      const onAbort = () => stopped.resolve('')
+      signal.addEventListener('abort', onAbort, { once: true })
+      const timer = setTimeout(() => {
+        this.logger?.warn('memory_hooks.presession_timeout', {
+          ownerId: this.ownerId, sessionId: this.sessionId, timeoutMs: PRESESSION_TIMEOUT_MS,
+        })
+        controller.abort()
+      }, PRESESSION_TIMEOUT_MS)
       try {
-        const result = await this.presessionHandler(context)
+        const result = await Promise.race([stopped.promise, this.presessionHandler(context)])
+        if (signal.aborted) return ''
         const text = normalizePresessionText(result)
-        if (!this.closed) this.presessionContext = text
+        this.presessionContext = text
         return text
       } catch (error) {
         this.logger?.warn('memory_hooks.presession_failed', {
@@ -171,41 +240,15 @@ export class TurnMemoryHooks {
           error: String(error?.message || error),
         })
         return ''
+      } finally {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        this.presessionController = null
       }
     })()
     this.presessionPromise = task
     this.trackPending(task)
     return task
-  }
-
-  #currentMaxSeq() {
-    const messages = this.conversationSync?.list?.({
-      ownerId: this.ownerId,
-      sessionId: this.sessionId,
-    }) || []
-    let maxSeq = 0
-    for (const message of messages) {
-      if (Number.isInteger(message?.seq) && message.seq > maxSeq) {
-        maxSeq = message.seq
-      }
-    }
-    return maxSeq
-  }
-
-  #claimNewConversationMessages() {
-    const allMessages = this.conversationSync?.list?.({
-      ownerId: this.ownerId,
-      sessionId: this.sessionId,
-    }) || []
-    const delta = allMessages.filter(message => (
-      Number.isInteger(message?.seq) && message.seq > this.lastAddedSeq
-    ))
-    if (!delta.length) return []
-    this.lastAddedSeq = delta[delta.length - 1].seq
-    const projected = projectFrontendConversation(delta, { limit: delta.length })
-    return projected.filter(message => (
-      ALLOWED_ROLES.has(message?.role) && Boolean(cleanText(message?.content))
-    ))
   }
 
   #turnCurrentCheck(controller, turnGeneration) {
@@ -219,42 +262,79 @@ export class TurnMemoryHooks {
     )
   }
 
-  onResponseDone({
-    responseId = '',
-    turnId = '',
-    origin = 'model',
-    status = 'completed',
-  } = {}) {
-    if (this.closed || !this.addHandler) return null
-    const messages = this.#claimNewConversationMessages()
-    if (!messages.length) return null
-    const context = {
-      ownerId: this.ownerId,
-      sessionId: this.sessionId,
-      responseId,
-      turnId,
-      origin,
-      status,
-      logger: this.logger,
+  startWriting() {
+    if (this.addHandler && !this.closed && !this.writer) {
+      this.writer = openWriteCursor(this.memoryWriteScope, this.conversationSync, this.ownerId, this.sessionId)
     }
-    const run = async () => {
+  }
+
+  onResponseDone(context) {
+    if (this.closed || !this.writer || this.writer.endSeq !== null) return null
+    return this.#requestAdd(context, this.addRetries.signal)
+  }
+
+  #history() {
+    return this.conversationSync?.list?.({
+      ownerId: this.ownerId, sessionId: this.sessionId,
+    }) || []
+  }
+
+  #requestAdd(context, retrySignal) {
+    const cursor = this.writer.cursor
+    // Freeze the upper bound at the trigger. A later, unfinished turn is not eligible yet.
+    const through = this.writer.endSeq ?? this.writer.latestSeq()
+    if (through <= cursor.writtenSeq) return cursor.running
+    // After handoff, let a covering write finish with the new connection's retry policy.
+    const pending = cursor.latestRequest
+    if (this.writer.endSeq !== null && pending && pending.through >= through && !pending.retrySignal?.aborted) {
+      return cursor.running
+    }
+    cursor.latestRequest = { through, retrySignal, run: () => this.#writeThrough(through, context, retrySignal) }
+    if (!cursor.running) {
+      cursor.running = Promise.resolve().then(async () => {
+        try {
+          while (cursor.latestRequest) {
+            const request = cursor.latestRequest
+            await request.run()
+            if (cursor.latestRequest === request) cursor.latestRequest = null
+          }
+        } finally {
+          cursor.running = null
+        }
+      })
+      this.trackPending(cursor.running)
+    }
+    return cursor.running
+  }
+
+  async #writeThrough(through, metadata = {}, retrySignal) {
+    const { responseId = '', turnId = '', origin = 'model', status = 'completed' } = metadata
+    const cursor = this.writer.cursor
+    const delta = this.#history().filter(message => message.seq > cursor.writtenSeq && message.seq <= through)
+    const messages = projectFrontendConversation(delta, { limit: delta.length }).filter(message => (
+      ALLOWED_ROLES.has(message.role) && Boolean(cleanText(message.content))
+    ))
+    if (!messages.length) return
+    const context = { ownerId: this.ownerId, sessionId: this.sessionId, responseId, turnId, origin, status, logger: this.logger }
+    for (let attempt = 0; !retrySignal?.aborted; attempt++) {
       try {
         await this.addHandler(messages, context)
+        cursor.writtenSeq = through
+        return
       } catch (error) {
-        this.logger?.warn('memory_hooks.add_failed', {
-          ownerId: this.ownerId,
-          sessionId: this.sessionId,
-          responseId,
-          turnId,
-          messageCount: messages.length,
-          error: String(error?.message || error),
-        })
+        if (retrySignal?.aborted) return
+        const delay = ADD_RETRY_DELAYS_MS[attempt]
+        if (!retrySignal || delay === undefined) {
+          this.logger?.warn('memory_hooks.add_failed', {
+            ownerId: this.ownerId, sessionId: this.sessionId, responseId, turnId,
+            closing: !retrySignal, attempts: attempt + 1, messageCount: messages.length,
+            error: String(error?.message || error),
+          })
+          return
+        }
+        await timers.setTimeout(delay, undefined, { signal: retrySignal }).catch(() => {})
       }
     }
-    const task = this.addQueue.then(run, run)
-    this.addQueue = task
-    this.trackPending(task)
-    return task
   }
 
   recallForManualTurn({
@@ -533,12 +613,18 @@ export class TurnMemoryHooks {
 
   close() {
     if (this.closed) return null
-    const flushed = this.onResponseDone({
-      origin: 'session-close',
-      status: 'session_closed',
-    })
     this.closed = true
+    this.presessionController?.abort()
     this.cancelPendingSearch('session_closed')
-    return flushed
+    this.addRetries.abort()
+    if (!this.writer) return null
+    const flushed = this.#requestAdd({ origin: 'session-close', status: 'session_closed' })
+    if (!flushed) {
+      this.writer.release()
+      return null
+    }
+    const closed = flushed.finally(this.writer.release)
+    this.trackPending(closed)
+    return closed
   }
 }

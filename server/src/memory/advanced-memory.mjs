@@ -40,7 +40,7 @@ export async function presessionHandler(_metadata) {
  * 每次 Agent 回复完成（以及会话关闭存在遗留消息）时调用。
  *
  * @param {Array<{ id: string, role: 'user' | 'assistant', content: string, source: string, turnId?: string, createdAt?: number }>} messages
- *   自上次 `addHandler` 调用之后新增的对话消息（不含系统提示词）。
+ *   历史中自上次成功写入后至本次触发时的用户和助手消息。重试保留原消息 ID，存储端可据此去重。
  * @param {{ ownerId: string, sessionId: string, responseId: string, turnId: string, origin: string, status: string, logger?: object }} context
  */
 export async function addHandler(_messages, _context) {

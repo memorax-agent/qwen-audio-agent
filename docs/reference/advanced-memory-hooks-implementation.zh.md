@@ -24,7 +24,7 @@
 ### 1.2 `presessionHandler`：建连前加载与 `instructions` 插槽注入
 
 **实现逻辑**：
-1. `TurnMemoryHooks.loadPresessionContext(metadata)` 将 `presessionHandler` 的首次调用缓存到 `this.presessionPromise`，避免 `CONNECT` / `ensureFrontend` 竞态重复调用；结果经 `normalizePresessionText` 规范化后存入 `this.presessionContext`，异常记 `memory_hooks.presession_failed` 警告但不阻断建连。
+1. `TurnMemoryHooks.loadPresessionContext(metadata)` 将 `presessionHandler` 的首次调用缓存到 `this.presessionPromise`，避免 `CONNECT` / `ensureFrontend` 竞态重复调用；结果经 `normalizePresessionText` 规范化后存入 `this.presessionContext`，读取最多等待 1 秒。超时记录 `memory_hooks.presession_timeout` 并以空背景继续建连。超时或关闭会话会取消读取，迟到的结果会被忽略。
 2. `realtime-session-runtime.mjs` 在 `GatewayClientEvent.CONNECT` 分支将 `ensurePresessionReady()` 与 `frontendToolSourcesReady` 通过 `Promise.all` 并行等待，完成后再调 `realtimeSession.updateAgentContext(getAgentContext())` 与 `realtimeSession.ensure()`；`inputs` 的 `ensureFrontend` 也复用 `ensureRealtimeSession` 防止文本首轮抢跑。
 3. `getAgentContext()` 把 `turnMemoryHooks.presessionContext` 放到 `agentContext.presessionMemoryContext`；`buildFrontendInstructions()` 将其插入 `</assistant_profile>` 与 `optionalFrontendFeatures` 之后、`buildFrontendContext` 之前——即原 `USER.md` & `MEMORY.md` 的精确位置。
 
@@ -38,14 +38,14 @@
 ### 1.3 `addHandler`：增量水位、延迟文本对齐与关闭尾流 Flush
 
 **实现逻辑**：
-1. **水位与过滤**：构造时 `#currentMaxSeq()` 记录当前 `conversationSync` 最大 `seq` 作为 `lastAddedSeq`。每次触发 `#claimNewConversationMessages()` 同步截取 `seq > lastAddedSeq` 的增量并立刻推进水位，再过 `projectFrontendConversation`（合并/去重 `agent-result` 与 `agent-presentation`）并过滤 `role ∈ {'user', 'assistant'}`，剔除一切系统提示。
+1. **共享写入位置**：同一 Gateway 内按 `(ownerId, sessionId)` 共享写入进度。首次接入从当前历史末尾开始。每次触发记录本次最大的 `seq`，轮到执行时从 `ConversationSync` 取出上次成功位置之后、这次触发位置以内的消息，并通过 `projectFrontendConversation` 过滤为可写入的用户和助手消息。只有写入成功才推进到这次的位置。
 2. **精准触发时机**：
    - 在 `realtime-session-runtime.mjs` 中，`response.done` 经 `presentationRuntime.handle(event)` 处理后再判断：仅当 `status === 'completed' && !suppressed && !awaitsToolFollowUp` 时触发（跳过失败、取消、被抑制及纯工具调用中间态）。
    - 若开启 `playback.receipts` 且最终助手转写还缓存在 `pendingTranscripts`（或 `requiresResponseCreated` 提供方尚未收到 late final），先暂存到 `pendingAddResponses`，等 `RealtimePresentationRuntime.#emitTranscript` 落盘后经 `onAssistantTranscriptRecorded` 立即补发；若播前取消，则经 `onPlaybackCancelled` 清除暂存，保留用户消息待下一轮消费。
-3. **串行与关闭收尾**：所有 `addHandler` 调用串行挂入 `this.addQueue` 并经 `observers.track(task)` 登记；`TurnMemoryHooks.close()` 在置 `closed = true` 前执行一次 `onResponseDone({ origin: 'session-close', status: 'session_closed' })`（若已追平则零调用），服务关闭时由 `observers.drain()` 统一等待完成。
+3. **重试、重连与关闭**：常规写入失败后分别等待 250 毫秒、1 秒，最多重试两次，重试沿用原消息 ID。存储端可按 `(ownerId, sessionId, message.id)` 去重。在途写入期间的多次触发合并到最新位置。下一次写入按成功位置重新取消息，可覆盖多轮对话。关闭连接会取消本连接的退避并补写一次。新连接接手时固定旧连接的消息上界；如果新连接排队或正在执行的写入已覆盖旧连接的补写范围，旧连接等待同一次写入，沿用新连接的轮次信息与重试策略。同一聊天的补写范围受内存历史窗口限制，`ConversationSync` 默认保留最近 100 条消息。
 
 **相关代码**：
-- 水位推进、串行队列与关闭 Flush：`server/src/voice/turn-memory-hooks.mjs`（第 181-209 行、第 222-258 行、第 534-543 行）
+- 共享写入位置、重试与关闭补写：[`turn-memory-hooks.mjs`](../../server/src/voice/turn-memory-hooks.mjs)
 - 助手文本落盘/取消回调：`server/src/voice/realtime-presentation-runtime.mjs`（第 88-115 行、第 533-553 行、第 718-724 行）
 - `response.done` 与延迟入账对齐：`server/src/voice/realtime-session-runtime.mjs`（第 645-665 行、第 756-866 行）
 - 统一 `drain()` 追踪：`server/src/voice/session-observers.mjs`（第 27-33 行）
@@ -133,7 +133,7 @@ export async function presessionHandler(metadata) {
 
 export async function addHandler(messages, context) {
   // 每次 Agent 回复完成（及关闭遗留 flush）时调用
-  // messages 仅包含上次 addHandler 之后的 user/assistant 增量消息
+  // messages 从上次成功写入后开始，可跨多轮；重试按 message.id 去重
   await myMemoryClient.add({
     ownerId: context.ownerId,
     sessionId: context.sessionId,
@@ -216,10 +216,10 @@ const gateway = createGatewayApplication({
 
 | 方向 | 字段 / 类型 | 说明 |
 | :--- | :--- | :--- |
-| **入参 1 `messages`** | `Array<ConversationMessage>` | 上次 `addHandler` 后新增的对话消息数组（不含系统提示及注入上下文）。每项包含 `{ id, seq, role: 'user' \| 'assistant', content, source, turnId, taskId, createdAt, ... }` |
+| **入参 1 `messages`** | `Array<ConversationMessage>` | 历史窗口内自上次写入成功至本次触发时的对话消息数组（不含系统提示及注入上下文）。每项包含 `{ id, seq, role: 'user' \| 'assistant', content, source, turnId, taskId, createdAt, ... }` |
 | **入参 2 `context`** | `ownerId: string` / `sessionId: string` | 用户与会话标识 |
-| | `responseId: string` | 触发本次 `add` 的云端响应 ID（关闭 flush 时为空字符串） |
-| | `turnId: string` | 对应轮次 ID（关闭 flush 时为空字符串） |
+| | `responseId: string` | 触发本次 `add` 的云端响应 ID（关闭事件触发时为空字符串） |
+| | `turnId: string` | 对应轮次 ID（关闭事件触发时为空字符串） |
 | | `origin: string` | 触发来源（`'model'`、`'agent'`、`'announcement'` 或关闭兜底 `'session-close'`） |
 | | `status: string` | `'completed'` 或关闭兜底 `'session_closed'` |
 | | `logger: object \| null` | 连接级结构化日志器 |
@@ -250,13 +250,13 @@ const gateway = createGatewayApplication({
 
 | 成员 | 签名 | 说明 |
 | :--- | :--- | :--- |
-| `constructor` | `new TurnMemoryHooks({ ownerId, sessionId, presessionHandler?, addHandler?, searchHandler?, syncRecall?, formatRecalledMemory?, onInterruptForRecall?, conversationSync, turns, getFrontend, isInjectionBlocked?, trackPending?, logger? })` | 创建会话级实例，初始化 `lastAddedSeq` 水位并校验 handler 类型 |
+| `constructor` | `new TurnMemoryHooks({ ownerId, sessionId, presessionHandler?, addHandler?, searchHandler?, syncRecall?, formatRecalledMemory?, onInterruptForRecall?, conversationSync, turns, getFrontend, isInjectionBlocked?, trackPending?, logger? })` | 创建会话级实例，关联当前聊天的写入位置并校验 handler 类型 |
 | `loadPresessionContext` | `(metadata) => Promise<string>` | 执行一次 `presessionHandler` 并缓存结果到 `presessionContext` |
 | `onUserTranscript` | `({ transcript, turnId, turnGeneration, source }) => Promise \| null` | 驱动异步或同步 `searchHandler` 与上下文回注 |
 | `recallForManualTurn` | `({ transcript, turnId, turnGeneration, source }) => Promise<{ current, formatted }>` | 同步召回模式下供文本输入在 `sendUserInput` 前调用 |
 | `onResponseDone` | `({ responseId, turnId, origin, status }) => Promise \| null` | 截取增量对话并串行调度 `addHandler` |
 | `cancelPendingSearch` | `(reason) => void` | 中止当前在途 `searchHandler` 的 `AbortController` |
-| `close` | `() => Promise \| null` | 尾流 flush 遗留消息 → 置 `closed = true` → 取消在途检索 |
+| `close` | `() => Promise \| null` | 标记关闭，取消开场读取、检索和退避，等在途写入后补写至关闭时的位置 |
 
 ---
 

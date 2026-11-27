@@ -72,7 +72,7 @@ export function permissionResponseGate({ isCandidate, hasPendingPermission, clai
 export function createRealtimeSessionRuntime({
   ownerId, sessionId, send, logger: connectionLogger, observers,
   memoryPresessionHandler = null, memoryAddHandler = null, memorySearchHandler = null,
-  memorySyncRecall = false, formatRecalledMemory,
+  memorySyncRecall = false, formatRecalledMemory, memoryWriteScope,
   voiceAccess, actionCapabilities, initialInputSuspension = null,
   onTaskEvent, onResponseDone = () => {},
   frontendToolSourcesReady = Promise.resolve(),
@@ -159,6 +159,8 @@ export function createRealtimeSessionRuntime({
     sessionId,
     presessionHandler: memoryPresessionHandler,
     addHandler: memoryAddHandler,
+    memoryWriteScope,
+    deferWriter: true,
     searchHandler: memorySearchHandler,
     syncRecall: memorySyncRecall,
     ...(formatRecalledMemory ? { formatRecalledMemory } : {}),
@@ -407,6 +409,7 @@ export function createRealtimeSessionRuntime({
     enableOutput = true,
   } = {}) => {
     const result = voiceAccess.claim()
+    if (result.granted) turnMemoryHooks.startWriting()
     inputEnabled = result.granted && enableInput
     outputEnabled = result.granted && enableOutput
     voiceAccess.changed()
@@ -674,6 +677,11 @@ export function createRealtimeSessionRuntime({
       ? fields => turnMemoryHooks.recallForManualTurn(fields)
       : null,
   })
+  const submitInput = event => {
+    sleepController.recordActivity()
+    turnMemoryHooks.startWriting()
+    inputs.submit(event)
+  }
 
   presentationRuntime = new RealtimePresentationRuntime({
     ownerId,
@@ -1122,6 +1130,8 @@ export function createRealtimeSessionRuntime({
   const handleClientEvent = (event, { descriptor: nextDescriptor = descriptor, capabilities: negotiatedCapabilities = [], capabilitiesNegotiated = false } = {}) => {
     if (closed) return
     if (event.type === GatewayClientEvent.CONNECT) {
+      // A socket that never completes its handshake must not take over the chat's writer.
+      turnMemoryHooks.startWriting()
       descriptor = nextDescriptor
       connectionLogger.info('voice_client.configured', {
         clientType: descriptor.type,
@@ -1326,8 +1336,7 @@ export function createRealtimeSessionRuntime({
         })
         return
       }
-      sleepController.recordActivity()
-      inputs.submit(event)
+      submitInput(event)
     } else if (event.type === GatewayClientEvent.INTERRUPT) {
       sleepController.recordActivity()
       turns.advanceBoundary()
@@ -1470,8 +1479,7 @@ export function createRealtimeSessionRuntime({
     submitExternalInput(parts) {
       if (closed || sleeping || waking) throw new Error('Frontend session is unavailable')
       if (inputCollecting) throw new Error('External input is not ready')
-      sleepController.recordActivity()
-      inputs.submit({ parts })
+      submitInput({ parts })
     },
     setAssistantProfile(profile) {
       if (closed) return

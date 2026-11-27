@@ -264,6 +264,11 @@ export class ConversationSync {
     return this.frontendContext({ ownerId, sessionId })
   }
 
+  latestSeq({ ownerId, sessionId }) {
+    this.prune()
+    return this.peek(ownerId, sessionId)?.messages.at(-1)?.seq ?? 0
+  }
+
   list({ ownerId, sessionId }) {
     this.prune()
     return (this.peek(ownerId, sessionId)?.messages || [])

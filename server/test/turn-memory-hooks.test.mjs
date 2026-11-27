@@ -46,6 +46,7 @@ function createHarness(t, {
   realtimeFrontendFactory = null,
   frontendToolSources = [],
   playbackReceipts = false,
+  createSession = createRealtimeSessionRuntime,
 } = {}) {
   const events = []
   const frontends = []
@@ -74,7 +75,7 @@ function createHarness(t, {
   const operations = new TaskOperations({ taskManager: manager, backendRuntime })
   const observers = new SessionObservers(observer ? [observer] : [])
   let active = false
-  const runtime = createRealtimeSessionRuntime({
+  const runtime = createSession({
     ownerId,
     sessionId,
     logger,
@@ -124,7 +125,7 @@ function createHarness(t, {
         clearPendingImage() {},
         appendAudio() {},
         appendImage() {},
-        updateAgentContext() {},
+        updateAgentContext(context) { this.agentContext = context },
         async sendUserInput(parts, context) { this.inputs.push({ parts, context }); return {} },
         async sendFunctionOutput(callId, result) { this.outputs.push({ callId, result }) },
         async ensureResponse() {},
@@ -1095,4 +1096,287 @@ test('presessionHandler failure logs warning without blocking session connect', 
   assert.equal(f.ready, true)
   assert.equal(f.initialContext.presessionMemoryContext, undefined)
   assert.ok(h.logs.some(entry => entry.level === 'warn' && entry.event === 'memory_hooks.presession_failed'))
+})
+
+function memoryWriter(addHandler, logger, conversationSync = new ConversationSync()) {
+  const identity = { ownerId: 'owner', sessionId: 'session' }
+  const hooks = new TurnMemoryHooks({ ...identity, conversationSync, addHandler, logger })
+  function submit(id) {
+    conversationSync.record({ ...identity, id, role: 'user', source: 'text-user', content: id })
+    return hooks.onResponseDone({ turnId: id })
+  }
+  return { hooks, submit }
+}
+
+test('add retries the original batch before later messages, with stable IDs', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const calls = []
+  const { submit, hooks } = memoryWriter((messages, context) => {
+    calls.push([context.turnId, ...messages.map(message => message.id)])
+    if (calls.length === 1) throw new Error('write acknowledgement lost')
+  })
+  const first = submit('A')
+  await tick()
+  const second = submit('B')
+  t.mock.timers.tick(249)
+  await tick()
+  assert.deepEqual(calls, [['A', 'A']])
+  t.mock.timers.tick(1)
+  await Promise.all([first, second])
+  await hooks.close()
+  assert.deepEqual(calls, [['A', 'A'], ['A', 'A'], ['B', 'B']])
+})
+
+test('close waits for the in-flight write then flushes the entire unconfirmed range', async () => {
+  const write = Promise.withResolvers()
+  const calls = []
+  const { hooks, submit } = memoryWriter(messages => {
+    calls.push(messages.map(message => message.id))
+    if (calls.length === 1) return write.promise
+  })
+  submit('A')
+  await tick()
+  submit('B')
+  const closing = hooks.close()
+  assert.deepEqual(calls, [['A']])
+  write.reject(new Error('store unavailable'))
+  await closing
+  assert.deepEqual(calls, [['A'], ['A', 'B']])
+})
+
+test('close flushes immediately during backoff and leaves no delayed write', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const calls = []
+  const { hooks, submit } = memoryWriter(messages => {
+    calls.push(messages.map(message => message.id))
+    if (calls.length <= 2) throw new Error('store unavailable')
+  })
+  submit('A')
+  await tick()
+  t.mock.timers.tick(250)
+  await tick()
+  submit('B')
+  assert.deepEqual(calls, [['A'], ['A']])
+
+  const closing = hooks.close()
+  await tick()
+  assert.deepEqual(calls, [['A'], ['A'], ['A', 'B']])
+  await closing
+  t.mock.timers.tick(1000)
+  await tick()
+  assert.equal(calls.length, 3)
+})
+
+for (const resume of ['next turn', 'close']) {
+  test(`failed add keeps its cursor until ${resume}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const calls = []
+    const warnings = []
+    let available = false
+    const { hooks, submit } = memoryWriter(messages => {
+      calls.push(messages.map(message => message.id))
+      if (!available) throw new Error('store unavailable')
+    }, { warn: (event, fields) => warnings.push({ event, ...fields }) })
+    available = true
+    await submit('already saved')
+    available = false
+    calls.length = 0
+    const first = submit('A')
+    await tick()
+    t.mock.timers.tick(250)
+    await tick()
+    t.mock.timers.tick(999)
+    await tick()
+    assert.equal(calls.length, 2)
+    t.mock.timers.tick(1)
+    await first
+    t.mock.timers.tick(10000)
+    await tick()
+    assert.deepEqual(calls, [['A'], ['A'], ['A']])
+    if (resume === 'next turn') {
+      available = true
+      await submit('C')
+      assert.deepEqual(calls.slice(3), [['A', 'C']])
+      await hooks.close()
+    } else {
+      await hooks.close()
+      assert.deepEqual(calls.slice(3), [['A']])
+      const final = warnings.at(-1)
+      assert.equal(final.event, 'memory_hooks.add_failed')
+      assert.equal(final.closing, true)
+      assert.equal(final.messageCount, 1)
+    }
+  })
+}
+
+test('overlapping add triggers merge to their latest boundary and exclude the unfinished turn', async () => {
+  const history = new ConversationSync()
+  const first = Promise.withResolvers()
+  const calls = []
+  const { hooks, submit } = memoryWriter(async messages => {
+    calls.push(messages.map(message => message.id))
+    if (calls.length === 1) await first.promise
+  }, null, history)
+  const writing = submit('A')
+  await tick()
+  submit('B')
+  submit('C')
+  history.record({ ownerId: 'owner', sessionId: 'session', id: 'D', role: 'user', source: 'text-user', content: 'D' })
+  first.resolve()
+  await writing
+  assert.deepEqual(calls, [['A'], ['B', 'C']])
+  await hooks.close()
+  assert.deepEqual(calls.at(-1), ['D'])
+})
+
+test('a reconnect waits for the previous close flush and resumes after its successful write', async t => {
+  const conversationSync = new ConversationSync()
+  const frontend = createFrontendRuntime({ conversationSync })
+  t.after(() => frontend.close())
+  const writes = []
+  const closingWrite = Promise.withResolvers()
+  const options = {
+    createSession: frontend.createSession,
+    conversationSync,
+    async memoryAddHandler(messages) {
+      writes.push(messages.map(message => message.content))
+      if (writes.length === 1) await closingWrite.promise
+    },
+  }
+  const old = createHarness(t, options)
+  const first = await old.connect()
+  voiceTurn(first, 'old-user', 'A')
+  old.runtime.close()
+  await tick()
+  assert.deepEqual(writes, [['A']])
+
+  const next = createHarness(t, options)
+  const second = await next.connect()
+  voiceTurn(second, 'new-user', 'B')
+  assistantReply(second, 'new-response', 'C')
+  await tick()
+  assert.deepEqual(writes, [['A']])
+  closingWrite.resolve()
+  await old.observers.drain()
+  assert.deepEqual(writes, [['A'], ['B', 'C']])
+})
+
+test('late close preserves the queued turn and its retries on the new connection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const history = new ConversationSync()
+  const first = Promise.withResolvers()
+  const calls = []
+  const old = memoryWriter((messages, context) => {
+    calls.push([context.origin, context.turnId, ...messages.map(message => message.id)])
+    return first.promise
+  }, null, history)
+  old.submit('A')
+  await tick()
+  const next = memoryWriter((messages, context) => {
+    calls.push([context.origin, context.turnId, ...messages.map(message => message.id)])
+    if (calls.length < 4) throw new Error('store unavailable')
+  }, null, history)
+  const writing = next.submit('B')
+  const closing = old.hooks.close()
+  first.resolve()
+  await tick()
+  t.mock.timers.tick(250)
+  await tick()
+  t.mock.timers.tick(1000)
+  await Promise.all([closing, writing])
+  await next.hooks.close()
+  assert.deepEqual(calls, [
+    ['model', 'A', 'A'],
+    ['model', 'B', 'B'], ['model', 'B', 'B'], ['model', 'B', 'B'],
+  ])
+})
+
+test('late close flushes the old tail and leaves the unfinished turn for the new connection', async t => {
+  const conversationSync = new ConversationSync()
+  const frontend = createFrontendRuntime({ conversationSync })
+  t.after(() => frontend.close())
+  const writes = []
+  const options = {
+    createSession: frontend.createSession,
+    conversationSync,
+    memoryAddHandler(messages, context) {
+      writes.push([context.origin, ...messages.map(message => message.content)])
+    },
+  }
+  const old = createHarness(t, options)
+  const first = await old.connect()
+  const next = createHarness(t, options)
+  voiceTurn(first, 'old-user', 'A')
+  const second = await next.connect()
+  voiceTurn(second, 'new-user', 'B')
+  old.runtime.close()
+  await old.observers.drain()
+  assert.deepEqual(writes, [['session-close', 'A']])
+
+  assistantReply(second, 'new-response', 'C')
+  await next.observers.drain()
+  next.runtime.close()
+  await next.observers.drain()
+  assert.deepEqual(writes, [['session-close', 'A'], ['model', 'B', 'C']])
+})
+
+test('a reconnect after a failed final flush includes missed messages from retained history', async () => {
+  const history = new ConversationSync()
+  const calls = []
+  let available = true
+  const add = messages => {
+    calls.push(messages.map(message => message.id))
+    if (!available) throw new Error('store unavailable')
+  }
+  const old = memoryWriter(add, null, history)
+  await old.submit('saved')
+  available = false
+  history.record({ ownerId: 'owner', sessionId: 'session', id: 'A', role: 'user', source: 'text-user', content: 'A' })
+  await old.hooks.close()
+  available = true
+  const next = memoryWriter(add, null, history)
+  await next.submit('B')
+  await next.hooks.close()
+  assert.deepEqual(calls, [['saved'], ['A'], ['A', 'B']])
+})
+
+test('a slow presession read releases connect after one second even if it ignores abort', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const read = Promise.withResolvers()
+  let signal
+  const h = createHarness(t, {
+    memoryPresessionHandler(metadata) { signal = metadata.signal; return read.promise },
+  })
+  h.runtime.start()
+  h.send({ type: Input.CONNECT, inputEnabled: true, outputEnabled: true })
+  t.mock.timers.tick(999)
+  await tick()
+  assert.equal(h.frontends.length, 0)
+  t.mock.timers.tick(1)
+  await tick()
+  assert.equal(signal.aborted, true)
+  assert.equal(h.frontends[0].ready, true)
+  assert.equal(h.frontends[0].initialContext.presessionMemoryContext, undefined)
+  assert.ok(h.logs.some(entry => entry.event === 'memory_hooks.presession_timeout'))
+  await h.observers.drain()
+  read.resolve('late profile')
+  await tick()
+  h.runtime.setAssistantProfile('Updated assistant')
+  assert.equal(h.frontends[0].agentContext.presessionMemoryContext, undefined)
+})
+
+test('closing a session releases an unfinished presession read and discards its late result', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const read = Promise.withResolvers()
+  let signal
+  const hooks = new TurnMemoryHooks({
+    presessionHandler(metadata) { signal = metadata.signal; return read.promise },
+  })
+  const loading = hooks.loadPresessionContext()
+  hooks.close()
+  assert.equal(signal.aborted, true)
+  assert.equal(await loading, '')
+  read.resolve('late profile')
+  await tick()
+  assert.equal(hooks.presessionContext, '')
 })
