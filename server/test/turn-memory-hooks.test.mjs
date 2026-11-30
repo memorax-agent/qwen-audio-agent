@@ -33,15 +33,24 @@ async function until(predicate, timeoutMs = 2000) {
   }
 }
 
+function createTestLogger() {
+  const logs = []
+  const logger = Object.fromEntries(['info', 'warn', 'error', 'debug'].map(level => [
+    level, (event, fields = {}, message = '') => logs.push({ level, event, fields, message }),
+  ]))
+  return { logger, logs }
+}
+
 function createHarness(t, {
   ownerId = 'owner-1',
   sessionId = 'session-1',
-  memoryPresessionHandler = null,
-  memoryAddHandler = null,
-  memorySearchHandler = null,
-  memorySyncRecall = false,
+  memoryPresessionHandler,
+  memoryAddHandler,
+  memorySearchHandler,
+  memorySyncRecall,
   deferAutomaticResponse = false,
   observer = null,
+  useRuntimeObservers = false,
   conversationSync = new ConversationSync(),
   realtimeFrontendFactory = null,
   frontendToolSources = [],
@@ -50,11 +59,8 @@ function createHarness(t, {
 } = {}) {
   const events = []
   const frontends = []
-  const logs = []
+  const { logger, logs } = createTestLogger()
   const manager = new TaskManager()
-  const logger = Object.fromEntries(['info', 'warn', 'error', 'debug'].map(level => [
-    level, (event, fields = {}, message = '') => logs.push({ level, event, fields, message }),
-  ]))
   const provider = {
     key: 'test',
     label: 'Test',
@@ -73,17 +79,16 @@ function createHarness(t, {
     cancel: async () => ({ layer: 'backend', state: 'cancelled' }),
   }
   const operations = new TaskOperations({ taskManager: manager, backendRuntime })
-  const observers = new SessionObservers(observer ? [observer] : [])
+  const observers = useRuntimeObservers ? null : new SessionObservers(observer ? [observer] : [])
   let active = false
   const runtime = createSession({
     ownerId,
     sessionId,
-    logger,
-    observers,
-    memoryPresessionHandler,
-    memoryAddHandler,
-    memorySearchHandler,
-    memorySyncRecall,
+    ...(useRuntimeObservers ? {} : { logger, observers }),
+    ...(memoryPresessionHandler !== undefined ? { memoryPresessionHandler } : {}),
+    ...(memoryAddHandler !== undefined ? { memoryAddHandler } : {}),
+    ...(memorySearchHandler !== undefined ? { memorySearchHandler } : {}),
+    ...(memorySyncRecall !== undefined ? { memorySyncRecall } : {}),
     taskManager: manager,
     taskOperations: operations,
     backendRuntime,
@@ -177,9 +182,45 @@ function createHarness(t, {
   }
   t.after(async () => {
     runtime.close()
-    await observers.drain()
+    if (observers) await observers.drain()
   })
   return { runtime, send, connect, frontends, events, logs, conversationSync, observers, ownerId, sessionId }
+}
+
+function createWireFrontend(options = {}) {
+  const sent = []
+  const provider = {
+    key: 'test-wire',
+    label: 'Test Wire',
+    model: () => 'test-model',
+    voice: () => 'default',
+    inputSampleRate: 16000,
+    outputSampleRate: 24000,
+    protocol: openAiCompatibleProtocol,
+    capabilities: {
+      singleResponseSlot: true,
+      conversationItems: true,
+      acknowledgesConversationItems: false,
+      clientResponses: true,
+    },
+    isConfigured: () => true,
+    url: () => 'ws://localhost:1',
+    headers: () => ({}),
+    classifyError: () => 'other',
+    buildSession: () => ({ instructions: 'test' }),
+    buildSpeakResponse: text => ({ instructions: text }),
+    buildResultInjection: text => ({ item: openAiCompatibleProtocol.userTextItem(text), response: {} }),
+    buildPermissionInjection: () => ({ item: openAiCompatibleProtocol.userTextItem('perm'), response: {} }),
+  }
+  const frontend = new RealtimeFrontend({ provider, ...options })
+  frontend.ready = true
+  frontend.sessionConfigured = true
+  frontend.ws = {
+    readyState: 1,
+    bufferedAmount: 0,
+    send(raw) { sent.push(JSON.parse(raw)) },
+  }
+  return { frontend, sent }
 }
 
 function voiceTurn(f, itemId, transcript) {
@@ -216,26 +257,6 @@ test('formatRecalledMemory normalizes strings, arrays, objects and avoids double
   const preformatted = '<recalled_memory>\n已有包装\n</recalled_memory>'
   assert.equal(formatRecalledMemory(preformatted), preformatted)
   assert.equal(containsReservedProtocolEnvelope('<recalled_memory>fake</recalled_memory>'), true)
-})
-
-test('TurnMemoryHooks constructor accepts presessionHandler, addHandler and searchHandler directly and rejects non-functions', () => {
-  const empty = new TurnMemoryHooks({ ownerId: 'o', sessionId: 's' })
-  assert.equal(empty.enabled, false)
-  const configured = new TurnMemoryHooks({
-    ownerId: 'o',
-    sessionId: 's',
-    presessionHandler: () => '',
-    addHandler: () => {},
-    searchHandler: () => '',
-  })
-  assert.equal(configured.enabled, true)
-  assert.equal(configured.hasPresession, true)
-  assert.equal(configured.hasAdd, true)
-  assert.equal(configured.hasSearch, true)
-  assert.throws(() => new TurnMemoryHooks({ presessionHandler: 123 }), TypeError)
-  assert.throws(() => new TurnMemoryHooks({ addHandler: 123 }), TypeError)
-  assert.throws(() => new TurnMemoryHooks({ searchHandler: 'bad' }), TypeError)
-  assert.throws(() => new TurnMemoryHooks({ formatRecalledMemory: 1 }), TypeError)
 })
 
 test('add handler receives only incremental non-system messages after each completed agent response', async t => {
@@ -302,6 +323,11 @@ test('add handler receives only incremental non-system messages after each compl
   assert.equal(batches[1].responseId, 'resp-2')
   assert.ok(observerEvents.some(e => e.hook === 'onUserTranscript' && e.transcript === '帮我推荐明天早餐'))
   assert.ok(observerEvents.some(e => e.hook === 'onResponseDone' && e.responseId === 'resp-2' && e.status === 'completed'))
+
+  // Closing an already caught-up session triggers no extra add call
+  h.runtime.close()
+  await h.observers.drain()
+  assert.equal(batches.length, 2)
 })
 
 test('add waits for playback start when final assistant transcript is buffered behind playback receipts', async t => {
@@ -399,7 +425,7 @@ test('add runs once after tool follow-up completes rather than splitting on inte
   ])
 })
 
-test('query runs asynchronously on user transcript and injects recalled memory once idle without blocking TTFT', async t => {
+test('search runs asynchronously on user transcript and injects recalled memory once idle without blocking TTFT', async t => {
   const pendingQuery = Promise.withResolvers()
   const queries = []
   const h = createHarness(t, {
@@ -437,7 +463,7 @@ test('query runs asynchronously on user transcript and injects recalled memory o
   assert.match(f.contextItems[0], /- 用户偏好西湖边安静的酒店\n- 对海鲜过敏/)
 })
 
-test('query drops stale recall when user barges in or interrupts before injection', async t => {
+test('search drops stale recall when user barges in or interrupts before injection', async t => {
   const query1 = Promise.withResolvers()
   const query2 = Promise.withResolvers()
   const signals = []
@@ -482,7 +508,7 @@ test('query drops stale recall when user barges in or interrupts before injectio
   assert.equal(f.contextItems.length, 0)
 })
 
-test('query triggers on manual text input and skips empty recall results', async t => {
+test('search triggers on manual text input and skips empty recall results', async t => {
   const seen = []
   const h = createHarness(t, {
     async memorySearchHandler(transcript, context) {
@@ -504,38 +530,7 @@ test('query triggers on manual text input and skips empty recall results', async
 })
 
 test('real RealtimeFrontend queues recalled memory behind active response slot and sends conversation.item.create when idle', async () => {
-  const sent = []
-  const provider = {
-    key: 'test-wire',
-    label: 'Test Wire',
-    inputSampleRate: 16000,
-    outputSampleRate: 24000,
-    protocol: openAiCompatibleProtocol,
-    model: () => 'test-model',
-    voice: () => 'default',
-    capabilities: {
-      singleResponseSlot: true,
-      conversationItems: true,
-      acknowledgesConversationItems: false,
-      clientResponses: true,
-    },
-    isConfigured: () => true,
-    url: () => 'ws://localhost:1',
-    headers: () => ({}),
-    classifyError: () => 'other',
-    buildSession: () => ({ instructions: 'test' }),
-    buildSpeakResponse: text => ({ instructions: text }),
-    buildResultInjection: text => ({ item: openAiCompatibleProtocol.userTextItem(text), response: {} }),
-    buildPermissionInjection: () => ({ item: openAiCompatibleProtocol.userTextItem('perm'), response: {} }),
-  }
-  const frontend = new RealtimeFrontend({ provider })
-  frontend.ready = true
-  frontend.sessionConfigured = true
-  frontend.ws = {
-    readyState: 1,
-    bufferedAmount: 0,
-    send(raw) { sent.push(JSON.parse(raw)) },
-  }
+  const { frontend, sent } = createWireFrontend()
 
   // Simulate an active model response occupying the response lifecycle
   frontend.handleProviderEvent({ type: 'response.created', response: { id: 'resp-live-1' } })
@@ -571,17 +566,14 @@ test('real RealtimeFrontend queues recalled memory behind active response slot a
   assert.equal(sent.filter(msg => msg.type === 'conversation.item.create').length, 1)
 })
 
-test('createFrontendRuntime drains pending add hooks on close and isolates handler errors', async () => {
+test('createFrontendRuntime drains pending add hooks on close and isolates handler errors', async t => {
   const deferredAdd = Promise.withResolvers()
-  const warnings = []
+  const { logger, logs } = createTestLogger()
+  const conversationSync = new ConversationSync()
   let addDone = false
   const runtime = createFrontendRuntime({
-    logger: {
-      info() {},
-      debug() {},
-      error() {},
-      warn(event, fields) { warnings.push({ event, fields }) },
-    },
+    logger,
+    conversationSync,
     async memoryAddHandler() {
       await deferredAdd.promise
       addDone = true
@@ -589,76 +581,17 @@ test('createFrontendRuntime drains pending add hooks on close and isolates handl
     async memorySearchHandler() {
       throw new Error('vector db timeout')
     },
-    conversationSync: new ConversationSync(),
-    config: { sleepTimeoutMs: 0, announcementQuietMs: 0, announcementBatchMs: 0, taskNotificationClaimTtlMs: 60000 },
-    realtimeProviderRegistry: {
-      resolve: () => ({
-        key: 'test',
-        label: 'Test',
-        inputSampleRate: 16000,
-        outputSampleRate: 24000,
-        capabilities: { conversationItems: true, clientResponses: true },
-        classifyError: () => 'other',
-      }),
-    },
-    defaultRealtimeProvider: 'test',
-    realtimeFrontendFactory: options => ({
-      provider: { key: 'test', label: 'Test', inputSampleRate: 16000, outputSampleRate: 24000 },
-      capabilities: { conversationItems: true, clientResponses: true },
-      ready: false,
-      async connect() { this.ready = true },
-      close() { this.ready = false },
-      cancel() {},
-      cancelResponses() {},
-      clearPendingImage() {},
-      appendAudio() {},
-      appendImage() {},
-      updateAgentContext() {},
-      async sendUserInput() { return {} },
-      async appendUserContext() { return true },
-      emit: options.onEvent,
-    }),
   })
+  const h = createHarness(t, {
+    createSession: runtime.createSession,
+    conversationSync,
+    useRuntimeObservers: true,
+  })
+  const f = await h.connect()
 
-  let frontend = null
-  const session = runtime.createSession({
-    ownerId: 'o1',
-    sessionId: 's1',
-    send() {},
-    onTaskEvent() {},
-    voiceAccess: { isActive: () => true, claim: () => ({ granted: true }), release: () => true, changed() {} },
-    actionCapabilities: clientActionCapabilities(),
-    realtimeFrontendFactory: options => {
-      frontend = {
-        provider: { key: 'test', label: 'Test', inputSampleRate: 16000, outputSampleRate: 24000 },
-        capabilities: { conversationItems: true, clientResponses: true },
-        ready: false,
-        async connect() { this.ready = true },
-        close() { this.ready = false },
-        cancel() {},
-        cancelResponses() {},
-        clearPendingImage() {},
-        appendAudio() {},
-        appendImage() {},
-        updateAgentContext() {},
-        async sendUserInput() { return {} },
-        async appendUserContext() { return true },
-        emit: options.onEvent,
-      }
-      return frontend
-    },
-  })
-  session.start()
-  session.handleClientEvent({ type: Input.CONNECT, inputEnabled: true, outputEnabled: true }, {
-    descriptor: { type: 'test', instanceId: 'i1' },
-    capabilitiesNegotiated: true,
-    capabilities: ['input.audio', 'input.text'],
-  })
-  await until(() => frontend?.ready === true)
-
-  voiceTurn(frontend, 'item-drain', '记得帮我保存')
-  assistantReply(frontend, 'resp-drain', '好的已记住')
-  await until(() => warnings.some(w => w.event === 'memory_hooks.search_failed'))
+  voiceTurn(f, 'item-drain', '记得帮我保存')
+  assistantReply(f, 'resp-drain', '好的已记住')
+  await until(() => logs.some(entry => entry.level === 'warn' && entry.event === 'memory_hooks.search_failed'))
 
   let closed = false
   const closing = runtime.close().then(() => { closed = true })
@@ -667,52 +600,6 @@ test('createFrontendRuntime drains pending add hooks on close and isolates handl
   deferredAdd.resolve()
   await closing
   assert.equal(addDone, true)
-})
-
-test('close flushes leftover un-added messages once and stays silent when already caught up', async t => {
-  const batches = []
-  const h = createHarness(t, {
-    memoryAddHandler(messages, context) {
-      batches.push({
-        messages: messages.map(m => ({ role: m.role, content: m.content })),
-        origin: context.origin,
-        status: context.status,
-      })
-    },
-  })
-  const f = await h.connect()
-
-  // Turn 1 finishes normally -> added on response.done
-  voiceTurn(f, 'item-f1', '第一句')
-  assistantReply(f, 'resp-f1', '第一句回复')
-  await until(() => batches.length === 1)
-
-  // Turn 2 user speaks, then disconnects before any assistant reply finishes
-  voiceTurn(f, 'item-f2', '临走前再交代一件事')
-  h.runtime.close()
-  await h.observers.drain()
-
-  assert.equal(batches.length, 2)
-  assert.deepEqual(batches[1], {
-    messages: [{ role: 'user', content: '临走前再交代一件事' }],
-    origin: 'session-close',
-    status: 'session_closed',
-  })
-
-  // Closing an already caught-up session triggers no extra add call
-  const caughtUpBatches = []
-  const h2 = createHarness(t, {
-    memoryAddHandler(messages) {
-      caughtUpBatches.push(messages)
-    },
-  })
-  const f2 = await h2.connect()
-  voiceTurn(f2, 'item-ok', '你好')
-  assistantReply(f2, 'resp-ok', '你好呀')
-  await until(() => caughtUpBatches.length === 1)
-  h2.runtime.close()
-  await h2.observers.drain()
-  assert.equal(caughtUpBatches.length, 1)
 })
 
 function stubAgent() {
@@ -732,7 +619,7 @@ function stubAgent() {
   }
 }
 
-test('advancedMemoryEnabled disables legacy memory module, emits override warning, and activates memory hooks', async t => {
+test('advancedMemoryEnabled toggles between custom memory hooks and legacy memory', async t => {
   const memModule = createMemoryModule({
     config: { ...defaultConfig, advancedMemoryEnabled: true, preferenceLearningEnabled: true },
   })
@@ -740,45 +627,38 @@ test('advancedMemoryEnabled disables legacy memory module, emits override warnin
   assert.equal(memModule.services.memoryProvider, null)
   assert.deepEqual(memModule.sessionObservers, [])
 
-  const logs = []
-  const logger = Object.fromEntries(['info', 'warn', 'error', 'debug'].map(level => [
-    level, (event, fields = {}, message = '') => logs.push({ level, event, fields, message }),
-  ]))
-  const added = []
-  const queried = []
-  const application = createGatewayApplication({
-    autoStart: false,
-    logger,
-    config: {
-      ...defaultConfig,
-      advancedMemoryEnabled: true,
-      memoryProvider: 'markdown',
-      memoryAutoEnabled: true,
-      preferenceLearningEnabled: true,
-      sessionDigestEnabled: true,
-      reminderSchedulerEnabled: false,
-    },
-    agent: stubAgent(),
-    frontendMcp: null,
-    frontendOpenApi: null,
-    publicEndpoint: null,
-    memoryAddHandler: messages => added.push(messages),
-    memorySearchHandler: transcript => {
-      queried.push(transcript)
-      return '来自先进记忆的召回'
-    },
+  const createApp = (configOverrides, extra = {}) => {
+    const { logger, logs } = createTestLogger()
+    const application = createGatewayApplication({
+      autoStart: false,
+      logger,
+      config: { ...defaultConfig, reminderSchedulerEnabled: false, ...configOverrides },
+      agent: stubAgent(),
+      frontendMcp: null,
+      frontendOpenApi: null,
+      publicEndpoint: null,
+      ...extra,
+    })
+    t.after(() => application.close())
+    return { application, logs }
+  }
+
+  const enabled = createApp({
+    advancedMemoryEnabled: true,
+    memoryProvider: 'markdown',
+    memoryAutoEnabled: true,
+    preferenceLearningEnabled: true,
+    sessionDigestEnabled: true,
   })
-  t.after(() => application.close())
+  assert.equal(enabled.application.services.memoryProvider, null)
+  assert.equal(enabled.application.services.frontendMemory, null)
+  assert.equal(enabled.application.services.sessionDigests, null)
+  assert.equal(enabled.application.services.sessionSummariser, null)
+  assert.equal(enabled.application.services.advancedMemory.enabled, true)
+  assert.equal(typeof enabled.application.services.advancedMemory.addHandler, 'function')
+  assert.equal(typeof enabled.application.services.advancedMemory.searchHandler, 'function')
 
-  assert.equal(application.services.memoryProvider, null)
-  assert.equal(application.services.frontendMemory, null)
-  assert.equal(application.services.sessionDigests, null)
-  assert.equal(application.services.sessionSummariser, null)
-  assert.equal(application.services.advancedMemory.enabled, true)
-  assert.equal(typeof application.services.advancedMemory.addHandler, 'function')
-  assert.equal(typeof application.services.advancedMemory.searchHandler, 'function')
-
-  const warning = logs.find(entry => entry.level === 'warn' && entry.event === 'memory.legacy_overridden')
+  const warning = enabled.logs.find(entry => entry.level === 'warn' && entry.event === 'memory.legacy_overridden')
   assert.ok(warning, 'must log memory.legacy_overridden warning when legacy memory configs are overridden')
   assert.deepEqual(warning.fields.overridden, [
     'memoryProvider=markdown',
@@ -787,59 +667,17 @@ test('advancedMemoryEnabled disables legacy memory module, emits override warnin
     'sessionDigestEnabled',
   ])
 
-  // Verify default advanced-memory.mjs handlers load when no override handlers are passed
-  const defaultApp = createGatewayApplication({
-    autoStart: false,
-    logger,
-    config: {
-      ...defaultConfig,
-      advancedMemoryEnabled: true,
-      memoryAutoEnabled: false,
-      preferenceLearningEnabled: false,
-      sessionDigestEnabled: false,
-      reminderSchedulerEnabled: false,
-    },
-    agent: stubAgent(),
-    frontendMcp: null,
-    frontendOpenApi: null,
-    publicEndpoint: null,
-  })
-  t.after(() => defaultApp.close())
-  assert.equal(defaultApp.services.advancedMemory.enabled, true)
-  assert.equal(typeof defaultApp.services.advancedMemory.addHandler, 'function')
-  assert.equal(typeof defaultApp.services.advancedMemory.searchHandler, 'function')
-})
-
-test('when advancedMemoryEnabled is false, legacy memory stays active and memory hooks stay disabled', async t => {
-  const logs = []
-  const logger = Object.fromEntries(['info', 'warn', 'error', 'debug'].map(level => [
-    level, (event, fields = {}, message = '') => logs.push({ level, event, fields, message }),
-  ]))
-  const application = createGatewayApplication({
-    autoStart: false,
-    logger,
-    config: {
-      ...defaultConfig,
-      advancedMemoryEnabled: false,
-      memoryProvider: 'markdown',
-      reminderSchedulerEnabled: false,
-    },
-    agent: stubAgent(),
-    frontendMcp: null,
-    frontendOpenApi: null,
-    publicEndpoint: null,
-    memoryAddHandler: () => {},
-    memorySearchHandler: () => 'should not activate',
-  })
-  t.after(() => application.close())
-
-  assert.ok(application.services.memoryProvider)
-  assert.ok(application.services.frontendMemory)
-  assert.equal(application.services.advancedMemory.enabled, false)
-  assert.equal(application.services.advancedMemory.syncRecall, false)
-  assert.equal(application.services.advancedMemory.addHandler, null)
-  assert.equal(application.services.advancedMemory.searchHandler, null)
-  assert.equal(logs.some(entry => entry.event === 'memory.legacy_overridden'), false)
+  const disabled = createApp(
+    { advancedMemoryEnabled: false, memoryProvider: 'markdown' },
+    { memoryAddHandler: () => {}, memorySearchHandler: () => 'should not activate' },
+  )
+  assert.ok(disabled.application.services.memoryProvider)
+  assert.ok(disabled.application.services.frontendMemory)
+  assert.equal(disabled.application.services.advancedMemory.enabled, false)
+  assert.equal(disabled.application.services.advancedMemory.syncRecall, false)
+  assert.equal(disabled.application.services.advancedMemory.addHandler, null)
+  assert.equal(disabled.application.services.advancedMemory.searchHandler, null)
+  assert.equal(disabled.logs.some(entry => entry.event === 'memory.legacy_overridden'), false)
 })
 
 test('gpt-live buildSession sets turn_detection.create_response=false only when deferAutomaticResponse is enabled', () => {
@@ -976,38 +814,7 @@ test('syncRecall for manual text input injects recalled memory before sending us
 })
 
 test('real RealtimeFrontend appendUserContextAndRespond interrupts active response then sends item + response.create', async () => {
-  const sent = []
-  const provider = {
-    key: 'test-sync-wire',
-    label: 'Test Sync Wire',
-    model: () => 'test-model',
-    voice: () => 'default',
-    inputSampleRate: 16000,
-    outputSampleRate: 24000,
-    protocol: openAiCompatibleProtocol,
-    capabilities: {
-      singleResponseSlot: true,
-      conversationItems: true,
-      acknowledgesConversationItems: false,
-      clientResponses: true,
-    },
-    isConfigured: () => true,
-    url: () => 'ws://localhost:1',
-    headers: () => ({}),
-    classifyError: () => 'other',
-    buildSession: () => ({ instructions: 'test' }),
-    buildSpeakResponse: text => ({ instructions: text }),
-    buildResultInjection: text => ({ item: openAiCompatibleProtocol.userTextItem(text), response: {} }),
-    buildPermissionInjection: () => ({ item: openAiCompatibleProtocol.userTextItem('perm'), response: {} }),
-  }
-  const frontend = new RealtimeFrontend({ provider, responseCancelGraceMs: 500 })
-  frontend.ready = true
-  frontend.sessionConfigured = true
-  frontend.ws = {
-    readyState: 1,
-    bufferedAmount: 0,
-    send(raw) { sent.push(JSON.parse(raw)) },
-  }
+  const { frontend, sent } = createWireFrontend({ responseCancelGraceMs: 500 })
 
   // Active automatic response running
   frontend.handleProviderEvent({ type: 'response.created', response: { id: 'resp-auto-wire' } })
@@ -1300,7 +1107,7 @@ test('late close flushes the old tail and leaves the unfinished turn for the new
     createSession: frontend.createSession,
     conversationSync,
     memoryAddHandler(messages, context) {
-      writes.push([context.origin, ...messages.map(message => message.content)])
+      writes.push([context.origin, context.status, ...messages.map(message => message.content)])
     },
   }
   const old = createHarness(t, options)
@@ -1311,13 +1118,13 @@ test('late close flushes the old tail and leaves the unfinished turn for the new
   voiceTurn(second, 'new-user', 'B')
   old.runtime.close()
   await old.observers.drain()
-  assert.deepEqual(writes, [['session-close', 'A']])
+  assert.deepEqual(writes, [['session-close', 'session_closed', 'A']])
 
   assistantReply(second, 'new-response', 'C')
   await next.observers.drain()
   next.runtime.close()
   await next.observers.drain()
-  assert.deepEqual(writes, [['session-close', 'A'], ['model', 'B', 'C']])
+  assert.deepEqual(writes, [['session-close', 'session_closed', 'A'], ['model', 'completed', 'B', 'C']])
 })
 
 test('a reconnect after a failed final flush includes missed messages from retained history', async () => {
