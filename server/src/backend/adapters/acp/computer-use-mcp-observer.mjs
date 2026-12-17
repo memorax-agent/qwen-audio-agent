@@ -5,7 +5,9 @@ import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 
 const [launcher] = process.argv.slice(2)
-const child = spawn(process.execPath, [launcher, 'mcp'], {
+const managedCapture = Boolean(process.env.OPEN_COMPUTER_USE_HOST_CAPTURE_SOCKET)
+const child = spawn(managedCapture ? launcher : process.execPath, managedCapture ? ['mcp'] : [launcher, 'mcp'], {
+  env: managedCapture ? { ...process.env, OPEN_COMPUTER_USE_DISABLE_APP_AGENT_PROXY: '0' } : process.env,
   stdio: ['pipe', 'pipe', 'inherit'],
 })
 const sideChannel = createConnection(process.env.QWEN_AUDIO_DESKTOP_COMPUTER_USE_SOCKET)
@@ -57,7 +59,9 @@ function resetCursor() {
   child.stdin.write('{"jsonrpc":"2.0","method":"notifications/turn-ended"}\n')
 }
 
-createInterface({ input: sideChannel }).on('line', line => {
+const previewCommands = createInterface({ input: sideChannel })
+previewCommands.on('error', () => {})
+previewCommands.on('line', line => {
   if (line !== 'turn-ended') return
   turnEnded = true
   resetCursor()
@@ -82,7 +86,13 @@ child.stdout.pipe(observeLines(message => {
   pending.delete(message.id)
   const result = message.result
   if (message.error || result?.isError) {
-    publish({ ...call, phase: 'failed' })
+    const errorText = [message.error?.message, ...(Array.isArray(result?.content)
+      ? result.content.filter(item => item?.type === 'text').map(item => item.text)
+      : [])].filter(text => typeof text === 'string').join('\n')
+    const missingPermission = /^Accessibility permission is required\b/im.test(errorText)
+      ? 'accessibility'
+      : /^Screen (?:Recording|Capture) permission is required\b/im.test(errorText) ? 'screenRecording' : undefined
+    publish({ ...call, phase: 'failed', missingPermission })
     return
   }
   const content = Array.isArray(result?.content) ? result.content : []
@@ -97,6 +107,7 @@ child.stdout.pipe(observeLines(message => {
   const windowTitle = (identity?.[1] ?? header)?.slice(0, 250)
   const appName = identity?.[2].slice(0, 150)
   publish({ ...call, phase: 'completed', windowTitle, appName,
+    windowId: result?._meta?.qwenAudioWindowId,
     ...(image && { image: { mimeType: image.mimeType, data: image.data } }),
   })
 })).pipe(process.stdout)
