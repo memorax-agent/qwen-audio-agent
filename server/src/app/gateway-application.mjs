@@ -125,7 +125,12 @@ const permissionPolicy = new PermissionPolicy({
 const respondAuthorization = (taskId, id, decision, options) => (
   agent.respondAuthorization(taskId, id, decision, options)
 )
+const factories = optionalModuleFactories(config)
 const taskOperations = new TaskOperations({
+  // Services are composed below, before any user work can be accepted.
+  prepareWorkContext: config.agentMemoryProvider && config.agentMemoryProvider !== 'off'
+    ? (input, context) => optionalServices.agentMemory.prepareWorkContext(input, context)
+    : null,
   taskManager,
   backendRuntime: workBackend,
   permissionPolicy,
@@ -305,7 +310,7 @@ const textModelCall = config.memoryAutoEnabled
       model: config.memoryModel,
     })
   : null
-const optionalModules = optionalModuleFactories.map(create => create({
+const optionalModules = factories.map(create => create({
   config, logger, conversationSync, textModelCall, audit: operationAudit,
   workBackend, agent, backendRuntime, taskManager,
   memoryProvider, frontendMemory, knowledgeProvider, knowledgeRetrievalProvider,
@@ -322,7 +327,7 @@ const {
 // 工具也不会暴露给模型。
 let sessionDigests = null
 let sessionSummariser = null
-if (config.sessionDigestEnabled) {
+if (!optionalServices.agentMemory && config.sessionDigestEnabled) {
   sessionDigests = new SessionDigestPool({
     filePath: config.sessionDigestPath,
     onWarning: warning => logger.warn('session_digest.persistence_warning', { warning }),
@@ -423,6 +428,7 @@ const backendAvailability = new BackendAvailability({
 })
 backendAvailability.refresh()
 const frontendRuntime = createFrontendRuntime({
+  agentMemory: optionalServices.agentMemory,
   memoryService: frontendMemoryRuntime,
   sessionDigests,
   sessionObservers: [

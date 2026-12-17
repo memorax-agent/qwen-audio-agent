@@ -35,8 +35,13 @@ const allowedDependencies = {
   ]),
   'frontend-provider': new Set(['core', 'frontend', 'frontend-provider', 'shared']),
   'tool-support': new Set(['tool-support']),
-  'optional-module-assembly': new Set(['memory-entry', 'knowledge-entry']),
-  'optional-frontend-assembly': new Set(['memory-entry', 'knowledge-entry']),
+  'optional-module-assembly': new Set(['memory-entry', 'knowledge-entry', 'agent-memory-entry']),
+  'optional-frontend-assembly': new Set(['memory-entry', 'knowledge-entry', 'agent-memory-frontend']),
+  'agent-memory-entry': new Set(['agent-memory', 'agent-memory-entry', 'agent-memory-provider']),
+  'agent-memory-frontend': new Set(['agent-memory-context']),
+  'agent-memory-provider': new Set(['agent-memory-provider']),
+  'agent-memory-context': new Set(),
+  'agent-memory': new Set(['conversation', 'agent-memory', 'agent-memory-context']),
   'memory-entry': new Set(['memory', 'memory-entry', 'memory-provider', 'tool-support']),
   'knowledge-entry': new Set(['knowledge', 'knowledge-entry', 'knowledge-provider', 'knowledge-service', 'tool-support']),
   // Group by domain without allowing contracts/runtimes to import concrete
@@ -82,6 +87,10 @@ function layerFor(path) {
   const local = relative(sourceRoot, path).split(sep).join('/')
   if (local === 'app/optional-modules.mjs') return 'optional-module-assembly'
   if (local === 'frontend/optional-features.mjs') return 'optional-frontend-assembly'
+  if (local === 'agent-memory/context.mjs') return 'agent-memory-context'
+  if (local === 'agent-memory/frontend.mjs') return 'agent-memory-frontend'
+  if (local === 'agent-memory/module.mjs' || local === 'agent-memory/provider-factory.mjs') return 'agent-memory-entry'
+  if (local.startsWith('agent-memory/providers/')) return 'agent-memory-provider'
   if (local === 'frontend/tools/tool-result.mjs') return 'tool-support'
   if (/^memory\/(?:module|frontend|tools|provider-factory)\.mjs$/u.test(local)) return 'memory-entry'
   if (/^knowledge\/(?:module|frontend|tools)\.mjs$/u.test(local)) return 'knowledge-entry'
@@ -173,6 +182,9 @@ test('domain grouping keeps provider implementations behind their contracts', ()
   const cases = [
     ['backend/backend-port.mjs', 'backend/adapters/acp/process-client.mjs'],
     ['task/task-manager.mjs', 'backend/adapters/agent-client.mjs'],
+    ['agent-memory/runtime.mjs', 'agent-memory/providers/mock/provider.mjs'],
+    ['voice/native-delegation-runtime.mjs', 'agent-memory/runtime.mjs'],
+    ['agent-memory/runtime.mjs', 'memory/runtime.mjs'],
     ['memory/runtime.mjs', 'memory/providers/voicemem/provider.mjs'],
     ['knowledge/runtime.mjs', 'knowledge/providers/local/provider.mjs'],
     ['knowledge/provider.mjs', 'frontend/frontend-tools.mjs'],

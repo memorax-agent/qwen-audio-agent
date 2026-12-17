@@ -80,7 +80,7 @@ export function createRealtimeSessionRuntime({
   voiceAccess, actionCapabilities, initialInputSuspension = null,
   onTaskEvent, onResponseDone = () => {},
   frontendToolSourcesReady = Promise.resolve(),
-  memoryService, sessionDigests, notesStore,
+  memoryService, agentMemory, sessionDigests, notesStore,
   taskManager, taskOperations, backendRuntime, backendAvailability,
   respondAuthorization, respondInput, permissionPolicy,
   inputAssets, conversationSync, config, realtimeProviderRegistry,
@@ -125,16 +125,23 @@ export function createRealtimeSessionRuntime({
     getCapabilities: () => [...clientActionCapabilities],
     capabilityForAction: name => clientTools.supportsAction(name) ? 'client.tools' : actionCapabilities[name],
   })
+  const turns = new RealtimeTurnState()
+  const transcripts = new TurnTranscripts()
+  let realtimeSession
+  const memorySession = agentMemory?.createSession({
+    ownerId, sessionId, turns, transcripts, getFrontend: () => realtimeSession.frontend,
+  })
+  const hostTools = memorySession ? [...frontendToolSources, memorySession.toolSource] : frontendToolSources
   const clientTools = new ClientToolSource({
     actions: clientActions,
     reservedNames: [
       ...frontendToolRegistry.names(),
-      ...frontendSourceToolDefinitions(frontendToolSources).map(tool => tool.function.name),
+      ...frontendSourceToolDefinitions(hostTools).map(tool => tool.function.name),
     ],
   })
   // Never mutate the shared host sources: offered client tools belong only to
   // this connection and disappear on disconnect/takeover.
-  const sessionToolSources = [...frontendToolSources, clientTools]
+  const sessionToolSources = [...hostTools, clientTools]
   const presenceController = new PresenceController({
     clientActions,
     beforeSleep: async () => {
@@ -152,10 +159,7 @@ export function createRealtimeSessionRuntime({
   let clientContext = normalizeClientContext()
   let sessionAssistantProfile = ''
   let sessionOutputVoice = ''
-  const turns = new RealtimeTurnState()
-  const transcripts = new TurnTranscripts()
   const turnCitations = new TurnCitations()
-  let realtimeSession
   let nativeDelegations
   // Only opted-in protocols need a cloud mute for client sleep. Derive their
   // state from all input gates so wake/unmute event ordering cannot reopen it.
@@ -206,6 +210,7 @@ export function createRealtimeSessionRuntime({
       tools: frontendSourceToolDefinitions(sessionToolSources),
     },
     memories: memoryService?.list(ownerId, { limit: 64 }) || [],
+    ...(memorySession ? { agentMemory: memorySession.snapshot || [] } : {}),
     recentMessages: frontendRecentMessages(),
     ...(sessionAssistantProfile
       ? { assistantProfile: sessionAssistantProfile }
@@ -254,6 +259,7 @@ export function createRealtimeSessionRuntime({
     providerRegistry: realtimeProviderRegistry,
     defaultProvider: defaultRealtimeProvider,
     getAgentContext,
+    prepareAgentContext: memorySession && (() => memorySession.initialize()),
     getSessionOptions: () => ({
       ...(sessionOutputVoice ? { voice: sessionOutputVoice } : {}),
     }),
@@ -313,6 +319,7 @@ export function createRealtimeSessionRuntime({
     },
     onDisconnected: () => {
       nativeDelegations?.detach()
+      memorySession?.disconnect()
       pendingProviderInputs.clear()
       for (const listener of realtimeEventListeners) listener({ type: 'session.disconnected' })
       taskCoordinator.resetPresentation()
@@ -345,6 +352,7 @@ export function createRealtimeSessionRuntime({
       : {}),
   })
   nativeDelegations = new NativeDelegationRuntime({
+    intercept: memorySession?.intercept.bind(memorySession),
     taskManager, taskOperations, ownerId, sessionId, backendAvailability, inputAssets,
     getFrontend: () => realtimeSession.frontend,
     getTurn: () => turns.committed(),
@@ -642,6 +650,8 @@ export function createRealtimeSessionRuntime({
     shouldEnsurePermissionResponse: context => responseTurnCandidate === context,
     ensurePermissionResponseFor,
     reportFrontendError,
+    onInputStarted: fields => memorySession?.beginTurn(fields.turnId),
+    onUserTranscript: fields => memorySession?.input(fields),
     onSpeechStarted: fields => {
       connectionLogger.info('realtime.provider.speech_started', fields)
       observeSessionAudio({ type: 'speech_started', ...fields })
@@ -671,6 +681,7 @@ export function createRealtimeSessionRuntime({
     announcementQuietMs: config.announcementQuietMs,
     responseContextCleanupMs: RESPONSE_CONTEXT_CLEANUP_MS,
     turnCitations,
+    onCompletedTranscript: agentMemory?.ingest && (() => agentMemory.ingest.flush({ ownerId, sessionId })),
   })
 
   taskCoordinator.start()
@@ -1254,6 +1265,7 @@ export function createRealtimeSessionRuntime({
       inputs.submit(event)
     } else if (event.type === GatewayClientEvent.INTERRUPT) {
       sleepController.recordActivity()
+      memorySession?.interrupt()
       turns.advanceBoundary()
       announcementWindow.interrupt()
       announcements.dismissActive()
@@ -1310,11 +1322,13 @@ export function createRealtimeSessionRuntime({
       waking = false
       presenceController.wake()
       sleepController?.disable()
+      memorySession?.interrupt()
       turns.advanceBoundary()
       announcementWindow.reset()
       progressAnnouncements.clear()
       realtimeSession.close({ notifyDisconnected: true })
     } else if (event.type === GatewayClientEvent.INPUT_MUTE) {
+      memorySession?.interrupt()
       inputEnabled = false
       realtimeSession.clearPendingAudio()
       syncProviderInputMute(true)
@@ -1422,6 +1436,7 @@ export function createRealtimeSessionRuntime({
       releaseVoiceClient()
       taskCoordinator.close()
       nativeDelegations.close()
+      memorySession?.close()
       unsubscribeMemory()
       clearResponseCandidate()
       turns.close()

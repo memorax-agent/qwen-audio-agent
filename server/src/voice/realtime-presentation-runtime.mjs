@@ -88,6 +88,7 @@ export class RealtimePresentationRuntime {
     announcementQuietMs,
     responseContextCleanupMs,
     turnCitations = null,
+    onCompletedTranscript,
   }) {
     this.ownerId = ownerId
     this.sessionId = sessionId
@@ -107,6 +108,7 @@ export class RealtimePresentationRuntime {
     this.announcementQuietMs = announcementQuietMs
     this.responseContextCleanupMs = responseContextCleanupMs
     this.turnCitations = turnCitations
+    this.onCompletedTranscript = onCompletedTranscript
     this.contexts = new Map()
     this.playbackTurns = new Map()
     this.lastCorrectionTurn = null
@@ -381,6 +383,11 @@ export class RealtimePresentationRuntime {
       && !suppressToolFollowUp,
     )
     if (context) context.awaitsToolFollowUp = toolFollowUpPending
+    if (context && this.onCompletedTranscript && responseStatus === 'completed'
+      && !suppressResponse && !toolFollowUpPending) {
+      context.completed = true
+      if (context.recorded) this.onCompletedTranscript()
+    }
     const guardDecision = evaluateResponseGuards({
       origin: context?.origin || 'model',
       hasFunctionCall: Boolean(context?.hasFunctionCall),
@@ -539,6 +546,10 @@ export class RealtimePresentationRuntime {
         ...(citations.length ? { citations } : {}),
         ...context,
       })
+      if (this.onCompletedTranscript) {
+        context.recorded = true
+        if (context.completed) this.onCompletedTranscript()
+      }
     }
     this.send({
       type: final

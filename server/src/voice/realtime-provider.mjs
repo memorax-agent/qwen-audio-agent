@@ -642,13 +642,14 @@ export class RealtimeFrontend {
     return this.enqueueAction(() => this.applyUserInput(parts, options))
   }
 
-  appendUserContext(text) {
+  appendUserContext(text, { shouldInject } = {}) {
     const content = String(text || '').trim()
     if (!content) return Promise.resolve()
     if (!this.capabilities.conversationItems || !this.capabilities.contextOnlyItems) return Promise.resolve(false)
-    return this.enqueueAction(() => this.createConversationItem(
-      this.protocol.userTextItem(content),
-    ))
+    return this.enqueueAction(() => {
+      if (shouldInject && !shouldInject()) return false
+      return this.createConversationItem(this.protocol.userTextItem(content))
+    })
   }
 
   ensureResponse(context = {}, { shouldCreate, response, afterToolResults = false } = {}) {

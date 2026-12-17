@@ -34,7 +34,7 @@ function permissionReceipt(admission, permissionId) {
  * or public protocol events. System jobs keep their own execution entry point.
  */
 export class TaskOperations {
-  constructor({ taskManager, backendRuntime, permissionPolicy, respondAuthorization, respondInput, conversationSnapshot } = {}) {
+  constructor({ taskManager, backendRuntime, permissionPolicy, respondAuthorization, respondInput, conversationSnapshot, prepareWorkContext } = {}) {
     if (!taskManager) throw new TypeError('taskManager is required')
     this.taskManager = taskManager
     this.backendRuntime = backendRuntime
@@ -42,6 +42,7 @@ export class TaskOperations {
     this.respondAuthorization = respondAuthorization
     this.respondInput = respondInput
     this.conversationSnapshot = conversationSnapshot
+    this.prepareWorkContext = prepareWorkContext
     // A backend can request several permissions before any is answered. The
     // Task snapshot projects the latest one; retain the live requests as well.
     this.permissions = new Map()
@@ -63,15 +64,22 @@ export class TaskOperations {
     const conversation = this.conversationSnapshot?.(context)
     return this.taskManager.create({
       objective, ownerId, sessionId, turnId, submissionKey, notificationPolicy,
-      runner: (_objective, execution) => this.run(inputWithUpdates(
-        this.taskManager.tasks.get(execution.taskId), {
+      runner: (_objective, execution) => {
+        const scope = { ...execution, ownerId, sessionId, turnId }
+        const input = {
           objective, inputParts,
           ...(instruction === undefined ? {} : { instruction }),
           ...(conversation ? { conversation } : {}),
-        },
-      ), {
-        ...execution, ownerId, sessionId, turnId,
-      }),
+        }
+        // Check queued updates after recall, before marking the backend active.
+        const start = () => this.run(inputWithUpdates(this.taskManager.tasks.get(execution.taskId), input), scope)
+        if (!this.prepareWorkContext) return start()
+        return this.prepareWorkContext(input, scope).then(background => {
+          execution.signal?.throwIfAborted()
+          if (background) input.instruction = [background, '当前用户任务', instruction || objective].join('\n\n')
+          return start()
+        })
+      },
       canceler: async ({ task, previousStatus, abort }) => {
         const result = await this.backendRuntime.cancel(task.id, { ownerId })
         abort()

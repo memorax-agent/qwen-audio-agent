@@ -1,0 +1,445 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { MemoryRuntime } from '../src/agent-memory/runtime.mjs'
+import { createAgentMemoryProvider } from '../src/agent-memory/provider-factory.mjs'
+import { MemoryIngest } from '../src/agent-memory/ingest.mjs'
+import { MemoraxProvider } from '../src/agent-memory/providers/memorax/provider.mjs'
+import { ConversationSync } from '../src/conversation/conversation-sync.mjs'
+import { TurnTranscripts } from '../src/frontend/tools/turn-transcripts.mjs'
+import { RealtimeTurnState } from '../src/voice/realtime-turn-state.mjs'
+import { TaskOperations } from '../src/orchestration/task-operations.mjs'
+import { TaskManager } from '../src/task/task-manager.mjs'
+import { createGatewayApplication } from '../src/app/gateway-application.mjs'
+import { config } from '../src/core/config.mjs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const mock = (agentMemoryMockDelayMs = 0) => createAgentMemoryProvider({ agentMemoryProvider: 'mock', agentMemoryMockDelayMs })
+const ctx = { userId: 'owner', sessionId: 'A', requestId: 'req' }
+
+function open(runtime, sessionId = 'A', frontend = {}) {
+  const turns = new RealtimeTurnState()
+  const transcripts = new TurnTranscripts()
+  const session = runtime.createSession({ ownerId: ctx.userId, sessionId, turns, transcripts, getFrontend: () => frontend })
+  let n = 0
+  const input = (transcript, op) => {
+    const turn = turns.beginManual('turn' + ++n).context
+    transcripts.record(turn.turnId, transcript)
+    session.input({ ...turn, transcript })
+    return op ? session.handleOperation(op, turn) : turn
+  }
+  return { session, input, turns, transcripts }
+}
+
+test('per-Gateway off/mock/memorax selection keeps the upstream default and excludes digest', async t => {
+  for (const mode of [undefined, 'off', 'mock', 'memorax']) {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-memory-'))
+    const app = createGatewayApplication({
+      config: { ...config, agentMemoryProvider: mode, agentMemoryAutoIngest: false,
+        stateDirectory: dir, taskStatePath: join(dir, 'tasks.json'), sessionDigestPath: join(dir, 'digest.json'),
+        frontendMemoryPath: join(dir, 'memory'), sessionDigestEnabled: true, memoryAutoEnabled: false,
+        memoryProvider: 'markdown', preferenceLearningEnabled: false, reminderSchedulerEnabled: false,
+        memoraxBaseUrl: 'https://example.invalid', memoraxApiKey: 'fake' },
+      autoStart: false, frontendMcp: null, frontendOpenApi: null, publicEndpoint: null,
+      conversationSync: new ConversationSync(), logger: { info() {}, warn() {}, error() {}, debug() {} },
+    })
+    t.after(async () => {
+      await app.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    const native = !mode || mode === 'off'
+    assert.equal(Boolean(app.services.sessionDigests), native)
+    assert.equal('frontendMemory' in app.services, native)
+    assert.equal(Boolean(app.services.agentMemory), !native)
+    if (!native) assert.equal(app.services.agentMemory.ingest, null)
+  }
+})
+
+test('draft correction, confirmation, cross-session search, scoped updates and stale recalls', async () => {
+  const provider = mock(10)
+  const runtime = new MemoryRuntime({ provider })
+  const a = open(runtime)
+  const draft = content => ({ action: 'remember', content })
+  const confirm = { action: 'confirm' }
+  await a.input('记住门卡在玄关', draft('门卡在玄关'))
+  assert.notEqual((await a.input('嗯嗯', confirm)).status, 'completed')
+  await a.input('改成书房蓝盒子', draft('门卡在书房蓝盒子'))
+  const result = a.input('确认保存', confirm)
+  await Promise.resolve()
+  a.session.close()
+  assert.equal((await result).status, 'completed')
+  const b = open(runtime, 'B')
+  await b.session.initialize()
+  assert.deepEqual(b.session.snapshot, [])
+  const search = { action: 'search', query: '门卡' }
+  const read = await b.input('门卡呢', search)
+  assert.deepEqual(read.items.map(i => i.content), ['门卡在书房蓝盒子'])
+  assert.equal(read.items[0].source, 'user-confirmed')
+  assert.ok(read.items[0].time)
+  const [item] = await provider.search(ctx, '门卡')
+  const other = { ...ctx, userId: 'other' }
+  assert.deepEqual(await provider.search(other, '门卡'), [])
+  assert.equal((await provider.delete(other, item.id)).ok, false)
+  await b.input('改位置', { action: 'update', query: '门卡', content: '门卡在背包' })
+  assert.equal((await b.input('确认修改', confirm)).status, 'completed')
+  assert.equal(b.session.snapshot, null)
+  const pending = b.input('门卡呢', search)
+  await b.input('忘掉门卡', { action: 'delete', query: '门卡' })
+  assert.equal((await pending).status, 'cancelled')
+  assert.equal((await b.input('确认删除', confirm)).status, 'completed')
+  assert.deepEqual(await provider.search(ctx, '门卡'), [])
+  assert.equal((await b.input('门卡呢', search)).status, 'not_found')
+  await runtime.close()
+})
+
+test('multiple matches require an actual selection and independent confirmation; topic switch expires selection', async () => {
+  const provider = mock()
+  for (const content of ['小区门卡在书房', '公司门卡在玄关']) {
+    const req = { ...ctx, requestId: content }
+    await provider.remember(req, { content })
+    await provider.remember(req, { content })
+  }
+  const { input } = open(new MemoryRuntime({ provider }))
+  const remove = { action: 'delete', query: '门卡' }
+  const targets = await input('删除门卡', remove)
+  assert.equal(targets.items.length, 2)
+  assert.equal((await input('确认删除', { action: 'confirm' })).status, 'clarify')
+  const selected = await input('第二条', { action: 'select', choice: 2 })
+  assert.equal(selected.target, targets.items[1].content)
+  input('天气怎么样')
+  assert.equal((await input('确认删除', { action: 'confirm' })).status, 'clarify')
+  await input('删除门卡', remove)
+  await input('第二条', { action: 'select', choice: 2 })
+  await input('确认删除', { action: 'confirm' })
+  assert.deepEqual((await provider.search(ctx, '门卡')).map(m => m.content), [targets.items[0].content])
+})
+
+test('task recall keeps objective, queues updates during lookup, never enriches updates or scheduled work', async () => {
+  const provider = mock()
+  const lookup = Promise.withResolvers(), release = Promise.withResolvers(), started = Promise.withResolvers()
+  const search = provider.search.bind(provider)
+  provider.search = async (...args) => {
+    lookup.resolve()
+    await release.promise
+    return search(...args)
+  }
+  await provider.remember(ctx, { content: '出差优先东航、靠窗、上午' })
+  const runtime = new MemoryRuntime({ provider })
+  const tasks = new TaskManager()
+  const calls = [], updates = [], finish = Promise.withResolvers()
+  const ops = new TaskOperations({
+    taskManager: tasks, prepareWorkContext: runtime.prepareWorkContext.bind(runtime),
+    backendRuntime: {
+      canUpdate: () => true,
+      run(input) { calls.push(input); started.resolve(); return finish.promise },
+      update(id, input) { updates.push(input); return { completion: Promise.resolve() } },
+    },
+  })
+  const owner = { ownerId: 'owner', sessionId: 'B' }
+  const objective = '安排去上海的行程'
+  const task = ops.submit({ objective }, owner)
+  await lookup.promise
+  ops.update({ taskId: task.id, instruction: '这次坐高铁' }, owner)
+  release.resolve()
+  await started.promise
+  assert.equal(calls[0].objective, objective)
+  assert.match(calls[0].instruction, /东航.*靠窗[\s\S]*上海[\s\S]*高铁/)
+  ops.update({ taskId: task.id, instruction: '改下午' }, owner)
+  assert.deepEqual(updates.map(u => u.instruction), ['改下午'])
+  finish.resolve({ content: 'done' })
+  await tasks.wait(task.id)
+  await ops.runScheduled(objective, owner)
+  assert.deepEqual(calls[1], { objective })
+  const next = ops.submit({ objective }, { ...owner, sessionId: 'C' })
+  await tasks.wait(next.id)
+  assert.match(calls[2].instruction, /东航/)
+  assert.doesNotMatch(calls[2].instruction, /高铁/)
+  const control = ops.submit({ objective }, { ...owner, ownerId: 'other' })
+  await tasks.wait(control.id)
+  assert.equal(calls[3].instruction, undefined)
+})
+
+test('optional ingest preserves a failed batch and excludes skipped turns and restored history', async () => {
+  const conversationSync = new ConversationSync()
+  const identity = { ownerId: 'owner', sessionId: 'D' }
+  const sent = []
+  const ingest = new MemoryIngest({ conversationSync, provider: {
+    async ingest(context, payload) {
+      sent.push({ context, payload })
+      return { ok: sent.length > 1 }
+    },
+  } })
+  const record = (turnId, content, role = 'user') => conversationSync.record({
+    ...identity, id: content, turnId, content, role, source: role === 'user' ? 'voice-user' : 'realtime-direct',
+  })
+  record('1', 'first')
+  record('1', 'answer', 'assistant')
+  conversationSync.record({ ...identity, role: 'assistant', source: 'agent-result', id: 'tool',
+    taskId: 'work', turnId: '1', content: 'internal result' })
+  const flushing = ingest.flush(identity)
+  record('2', 'forget')
+  ingest.skip(identity, '2')
+  record('3', 'last')
+  await ingest.flush(identity)
+  await flushing
+  await ingest.flush(identity)
+  assert.equal(sent[0].context.requestId, sent[1].context.requestId)
+  assert.deepEqual(sent.map(s => s.payload.map(m => m.content)), [['first', 'answer'], ['first', 'answer'], ['last']])
+})
+
+test('Memorax HTTP contract handles nested search, owner binding, accepted polling, partial and failure', async () => {
+  const calls = [], replies = [
+    { success: true, data: { status: 'completed', data: [{ user_id: 'owner', fact_id: 'f', summary_id: 's',
+      object_type: 'fact', memory: '门卡在书房', metadata: { source: 'oral', timestamp: 123 } }] } },
+    { success: true, data: { task_id: 't', status: 'accepted' } },
+    null, { status: 'processing' }, { status: 'success', memory: { results: [{ fact_ids: ['f'] }] } },
+    { success: true, data: { status: 'partial' } },
+    { success: true, data: { status: 'completed' } },
+    { success: true, data: { status: 'completed', data: [{ user_id: 'other', memory: 'private' }] } },
+  ]
+  const provider = new MemoraxProvider({
+    baseUrl: 'https://example.invalid/v1', apiKey: 'fake', pollMs: 1,
+    fetchImpl: async (url, init) => {
+      calls.push({ url, ...init, body: init.body && JSON.parse(init.body) })
+      if (!replies.length) throw new Error('offline')
+      const reply = replies.shift()
+      return reply ? Response.json(reply) : Response.json({}, { status: 503 })
+    },
+  })
+  const [item] = await provider.search(ctx, '门卡', { limit: 1 })
+  assert.equal(item.timestamp, 123)
+  assert.equal(calls[0].body.top_k, 1)
+  assert.deepEqual(await provider.remember(ctx, { content: '门卡在书房' }), { ok: true, memoryIds: ['fact:f'] })
+  assert.equal(calls[1].body.mode, 'pre_summarized')
+  assert.match(calls[2].url, /memories\/status\/t$/)
+  assert.equal((await provider.update(ctx, item.id, { content: '门卡在背包' })).ok, false)
+  assert.equal((await provider.delete(ctx, item.id)).ok, true)
+  assert.equal(calls[2].url, calls[3].url)
+  assert.equal(calls.filter(c => c.url.endsWith('/add')).length, 1)
+  assert.deepEqual(calls[6].body, { user_id: 'owner', fact_id: 'f' })
+  assert.ok(calls.every(c => c.headers['X-Request-ID'] === ctx.requestId))
+  await assert.rejects(provider.search(ctx, '门卡'), /owner mismatch/)
+  await assert.rejects(provider.search(ctx, '门卡'), /offline/)
+})
+
+test('invalidation drops stale task reads even if a provider ignores cancellation', async () => {
+  const provider = mock()
+  const runtime = new MemoryRuntime({ provider })
+  const session = open(runtime).session
+  const owner = { ownerId: ctx.userId, sessionId: ctx.sessionId }
+  const work = { objective: '安排出差' }
+  const { memoryIds: [id] } = await provider.remember(ctx, { content: '出差优先东航' })
+  await provider.remember({ ...ctx, requestId: '2' }, { content: '门卡放在玄关' })
+  await session.initialize()
+  assert.equal(session.snapshot.length, 1)
+  assert.doesNotMatch(await runtime.prepareWorkContext(work, owner), /门卡/)
+  const late = Promise.withResolvers()
+  provider.search = () => late.promise
+  const recalled = runtime.prepareWorkContext(work, owner)
+  const old = session.snapshot
+  await runtime.commit({ ...ctx, requestId: '3' }, { action: 'delete', id })
+  late.resolve(old)
+  assert.equal(await recalled, '')
+  assert.equal(session.snapshot, null)
+  await session.initialize()
+  assert.deepEqual(session.snapshot, [])
+  await runtime.close()
+})
+
+test('Live memory lookup with both delegation formats and all four mock delays', async () => {
+  await Promise.all([0, 100, 300, 800].map(async ms => {
+    const provider = mock(ms)
+    const runtime = new MemoryRuntime({ provider })
+    await provider.remember(ctx, { content: '门卡在书房蓝盒子' })
+    await Promise.all(['dashscope-live', 'openai-live'].map(async key => {
+      const { session, input } = open(runtime, 'B', { provider: { key } })
+      const turn = input('门卡呢？')
+      const objective = key === 'openai-live' ? '门卡呢？' : 'MEMORY {"action":"search","query":"门卡"}'
+      const update = await session.intercept({ input: { objective } }, turn)
+      assert.equal(update.current(), true)
+      assert.equal(JSON.parse(update.content).items[0].content, '门卡在书房蓝盒子')
+      assert.equal(session.intercept({ input: { objective: '这次坐高铁' } }, turn), null)
+      session.interrupt()
+      assert.equal(update.current(), false)
+    }))
+    await runtime.close()
+  }))
+})
+
+test('Memorax never retries an ownership rejection without user_id', async () => {
+  const sent = []
+  const provider = new MemoraxProvider({
+    baseUrl: 'https://example.invalid', apiKey: 'fake',
+    fetchImpl: async (_, { body }) => {
+      sent.push(JSON.parse(body))
+      return Response.json({ detail: 'extra_forbidden' }, { status: 422 })
+    },
+  })
+  assert.equal((await provider.update(ctx, 'fact:a', { content: 'replacement' })).ok, false)
+  assert.equal((await provider.delete(ctx, 'summary:b')).ok, false)
+  assert.deepEqual(sent, [
+    { fact_id: 'a', user_id: ctx.userId, content: 'replacement' },
+    { summary_id: 'b', user_id: ctx.userId },
+  ])
+})
+
+test('natural confirmation is shared by the tool and Live transcript path and stays action-specific', async () => {
+  const runtime = new MemoryRuntime({ provider: mock() })
+  const { input, session } = open(runtime, 'B', { provider: { key: 'openai-live' } })
+  const confirm = { action: 'confirm' }
+  const draft = { action: 'remember', content: '门卡在书房' }
+  const live = async objective => {
+    const turn = input(objective)
+    const update = await session.intercept({ input: { objective } }, turn)
+    return JSON.parse(update.content)
+  }
+  for (const phrase of ['对', '好的。', '是的', '对的，记住吧', '嗯，确认保存', '好，帮我记']) {
+    await input('记住门卡在书房', draft)
+    assert.equal((await live(phrase)).status, 'completed', phrase)
+  }
+  for (const phrase of ['嗯', '嗯嗯', '哦']) {
+    await input('记住门卡在书房', draft)
+    assert.equal((await input(phrase, confirm)).status, 'confirm_required')
+    assert.equal((await input('是的', confirm)).status, 'completed')
+  }
+  for (const phrase of ['好，删掉吧', '好的，先别保存', '对吗？', '是的，改成玄关', '对不起', '重试']) {
+    await input('记住门卡在书房', draft)
+    assert.notEqual((await input(phrase, confirm)).status, 'completed', phrase)
+    assert.equal(session.pending, null)
+  }
+  for (const phrase of ['好，删掉吧', '行，删掉吧']) {
+    await input('忘掉门卡', { action: 'delete', query: '门卡' })
+    assert.equal((await input('好的', confirm)).status, 'clarify')
+    await live('第一条')
+    assert.equal((await live(phrase)).status, 'completed')
+  }
+  await input('把门卡位置改成玄关', { action: 'update', query: '门卡', content: '门卡在玄关' })
+  await live('第一条')
+  assert.equal((await live('没错，帮我修改吧')).status, 'completed')
+  await runtime.close()
+})
+
+test('opening and task context preserve provider-selected results without preference keywords', async () => {
+  const provider = mock()
+  const items = ['我对花生过敏', '出差住万豪，坐靠窗', '我是程序员，直接给代码']
+    .map((content, i) => ({ content, id: String(i) }))
+  provider.loadContext = async () => items
+  provider.search = async () => items
+  const runtime = new MemoryRuntime({ provider })
+  const { session } = open(runtime)
+  await session.initialize()
+  assert.deepEqual(session.snapshot, items)
+  const context = await runtime.prepareWorkContext({ objective: '安排行程' }, session)
+  for (const item of items) assert.ok(context.includes(item.content))
+  await runtime.close()
+})
+
+test('lost receipt retries retain request identity, timestamp and target for all three operations', async () => {
+  for (const action of ['remember', 'update', 'delete']) {
+    const provider = mock()
+    const runtime = new MemoryRuntime({ provider })
+    const { session, input } = open(runtime)
+    const args = action === 'remember' ? {} : { query: '门卡' }
+    if (action !== 'delete') args.content = '门卡在书房'
+    if (action !== 'remember') await provider.remember(ctx, { content: '门卡在玄关' })
+    const write = provider[action].bind(provider)
+    const attempts = []
+    provider[action] = async (...params) => {
+      attempts.push(structuredClone(params))
+      const receipt = await write(...params)
+      if (attempts.length === 1) return { ok: false, error: 'unconfirmed' }
+      if (attempts.length === 2) throw new Error('lost receipt')
+      return receipt
+    }
+    const confirm = { action: 'confirm' }
+    await input('操作门卡记录', { action, ...args })
+    const turn = input('对')
+    assert.equal((await session.handleOperation(confirm, turn)).status, 'unconfirmed')
+    assert.equal((await session.handleOperation(confirm, turn)).status, 'unconfirmed')
+    assert.equal(attempts.length, 1)
+    assert.equal((await input('再确认一次', confirm)).status, 'unconfirmed')
+    assert.equal((await input('重试', confirm)).status, 'completed')
+    assert.equal(session.pending, null)
+    assert.equal(attempts.length, 3)
+    assert.ok(attempts[0][0].requestId)
+    assert.deepEqual(attempts[0], attempts[1])
+    assert.deepEqual(attempts[1], attempts[2])
+    assert.deepEqual((await provider.search(ctx, '门卡')).map(m => m.content),
+      action === 'delete' ? [] : ['门卡在书房'])
+    await runtime.close()
+  }
+})
+
+test('concurrent confirmations share one write and a late receipt cannot erase a replacement draft', async () => {
+  const provider = mock()
+  const runtime = new MemoryRuntime({ provider })
+  const { input, session } = open(runtime)
+  const receipt = Promise.withResolvers()
+  const ids = []
+  provider.remember = context => { ids.push(context.requestId); return receipt.promise }
+  const confirm = { action: 'confirm' }
+  await input('保存第一个', { action: 'remember', content: '第一个' })
+  const first = input('好的', confirm)
+  await Promise.resolve()
+  const second = input('是的', confirm)
+  await Promise.resolve()
+  assert.equal(ids.length, 1)
+  await input('再保存第二个', { action: 'remember', content: '第二个' })
+  receipt.resolve({ ok: true })
+  await Promise.all([first, second])
+  assert.equal(session.pending.content, '第二个')
+  assert.equal((await input('对', confirm)).status, 'completed')
+  assert.equal(new Set(ids).size, 2)
+  await runtime.close()
+})
+
+test('Memorax logs only sanitized endpoint and status for HTTP, service and network failures', async () => {
+  const warnings = []
+  const provider = createAgentMemoryProvider({
+    agentMemoryProvider: 'memorax', memoraxBaseUrl: 'https://example.invalid', memoraxApiKey: 'secret',
+  }, { warn: (...args) => warnings.push(args) })
+  const failed = [
+    () => Response.json({ detail: 'secret' }, { status: 401 }),
+    () => Response.json({ error: { message: 'secret' } }, { status: 422 }),
+    () => new Response('secret', { status: 500 }),
+    () => Response.json({ status: 'partial', errors: ['secret'] }),
+    () => { throw new TypeError('secret') },
+  ]
+  provider.client.fetch = async () => failed.shift()()
+  const memory = { content: 'secret' }
+  for (const result of [
+    await provider.remember(ctx, memory),
+    await provider.update(ctx, 'fact:secret', memory),
+    await provider.delete(ctx, 'summary:secret'),
+    await provider.remember(ctx, memory),
+    await provider.remember(ctx, memory),
+  ]) assert.equal(result.ok, false)
+  assert.deepEqual(warnings, [
+    ['add', 401], ['update', 422], ['delete', 500], ['add', 'partial'], ['add', 'network_error'],
+  ].map(([path, status]) => ['agent_memory.memorax_write_failed', { path, status }]))
+})
+
+test('Memorax poll timeout resumes the original task on explicit retry and never re-posts', async () => {
+  const warnings = [], calls = []
+  const provider = new MemoraxProvider({
+    baseUrl: 'https://example.invalid', apiKey: 'fake', timeoutMs: 30, pollMs: 100,
+    logger: { warn: (...args) => warnings.push(args) },
+    fetchImpl: async (url, init) => {
+      calls.push([init.method, init.headers['X-Request-ID']])
+      if (init.method === 'POST') return Response.json({ status: 'accepted', task_id: 'private' })
+      assert.match(url, /status\/private$/)
+      return Response.json({ status: 'success' })
+    },
+  })
+  const runtime = new MemoryRuntime({ provider })
+  const { input } = open(runtime)
+  await input('记住门卡位置', { action: 'remember', content: '门卡在玄关' })
+  assert.equal((await input('对', { action: 'confirm' })).status, 'unconfirmed')
+  assert.deepEqual(warnings, [['agent_memory.memorax_write_failed', { path: 'add', status: 'timeout' }]])
+  provider.client.pollMs = 1
+  provider.client.timeoutMs = 1000
+  assert.equal((await input('重试', { action: 'confirm' })).status, 'completed')
+  assert.deepEqual(calls, [['POST', calls[0][1]], ['GET', calls[0][1]]])
+  await runtime.close()
+})

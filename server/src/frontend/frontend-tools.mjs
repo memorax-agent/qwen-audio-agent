@@ -175,17 +175,17 @@ export function buildFrontendInstructions(agentContext = {}) {
 export function buildLiveFrontendInstructions(agentContext = {}) {
   // Native delegation has no frontend function tools. Context remains shared,
   // but rules for calling those tools must not enter the Live instructions.
-  return composeFrontendInstructions(agentContext, [loadLiveFrontendPrompt()])
+  return composeFrontendInstructions(agentContext, [loadLiveFrontendPrompt()], true)
 }
 
-function composeFrontendInstructions(agentContext, instructions) {
+function composeFrontendInstructions(agentContext, instructions, native = false) {
   return [
     ...instructions,
     '# Assistant Profile',
     '<assistant_profile authority="persona_only">',
     resolveAssistantProfile(agentContext),
     '</assistant_profile>',
-    ...optionalFrontendFeatures.map(feature => feature.context?.(agentContext)).filter(Boolean),
+    ...optionalFrontendFeatures.map(feature => feature.context?.(agentContext, { native })).filter(Boolean),
     buildFrontendContext(agentContext),
   ].join('\n\n')
 }

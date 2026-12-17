@@ -14,7 +14,7 @@ export class RealtimeProviderSession {
   constructor({
     providerRegistry,
     defaultProvider,
-    getAgentContext,
+    getAgentContext, prepareAgentContext,
     getSessionOptions = () => ({}),
     shouldReconnect,
     onEvent,
@@ -40,6 +40,7 @@ export class RealtimeProviderSession {
     this.adapterKey = initialProvider.key
     this.providerKey = initialProvider.provider || initialProvider.key
     this.getAgentContext = getAgentContext
+    this.prepareAgentContext = prepareAgentContext
     this.getSessionOptions = getSessionOptions
     this.shouldReconnect = shouldReconnect
     this.onEvent = onEvent
@@ -193,6 +194,20 @@ export class RealtimeProviderSession {
     if (this.blockedError) return Promise.reject(new Error(this.blockedError))
     if (this.ready) return Promise.resolve()
     if (this.connectPromise) return this.connectPromise
+    if (!this.prepareAgentContext) return this.connectPrepared()
+    const preparing = this.prepareAgentContext().then(() => {
+      // A detach or provider switch invalidates even a successful preload.
+      if (this.connectPromise !== preparing) return
+      this.connectPromise = null
+      return this.connectPrepared()
+    }).finally(() => {
+      if (this.connectPromise === preparing) this.connectPromise = null
+    })
+    this.connectPromise = preparing
+    return preparing
+  }
+
+  connectPrepared() {
     // Built-in registries may resolve a different adapter after a model change.
     const selected = this.providerRegistry.resolve(this.adapterKey)
     this.adapterKey = selected.key

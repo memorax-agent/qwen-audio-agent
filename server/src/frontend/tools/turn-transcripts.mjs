@@ -33,7 +33,7 @@ export class TurnTranscripts {
     return (this.inputParts.get(turnId) || []).map(part => ({ ...part }))
   }
 
-  async transcript(turnId) {
+  async transcript(turnId, waitMs = this.waitMs) {
     if (this.values.has(turnId)) return this.values.get(turnId)
     return new Promise(resolve => {
       const waiters = this.waiters.get(turnId) || []
@@ -53,7 +53,7 @@ export class TurnTranscripts {
         if (pending.length) this.waiters.set(turnId, pending)
         else this.waiters.delete(turnId)
         finish('')
-      }, this.waitMs)
+      }, waitMs)
     })
   }
 

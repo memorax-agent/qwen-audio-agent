@@ -163,7 +163,7 @@ test('prunes composition imports and entries with LF and CRLF line endings', t =
   }
 })
 
-for (const removed of [['memory'], ['knowledge'], ['memory', 'knowledge']]) {
+for (const removed of [['memory'], ['knowledge'], ['memory', 'knowledge'], ['agent-memory']]) {
   test(`Gateway can chat after deleting ${removed.join(' + ')} directories`, { timeout: 25_000 }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'qwaudio-pruned-source-'))
     t.after(() => rmSync(directory, { recursive: true, force: true }))
@@ -177,8 +177,9 @@ for (const removed of [['memory'], ['knowledge'], ['memory', 'knowledge']]) {
       rmSync(target, { recursive: true })
       assert.equal(existsSync(target), false)
       omitEntry(join(directory, 'server/src/app/optional-modules.mjs'),
-        feature === 'memory' ? 'createMemoryModule' : 'createKnowledgeModule')
-      omitEntry(join(directory, 'server/src/frontend/optional-features.mjs'), `${feature}Frontend`)
+        feature === 'agent-memory' ? 'createAgentMemoryModule'
+          : feature === 'memory' ? 'createMemoryModule' : 'createKnowledgeModule')
+      omitEntry(join(directory, 'server/src/frontend/optional-features.mjs'), feature === 'agent-memory' ? 'agentMemoryFrontend' : `${feature}Frontend`)
     }
     const child = spawn(process.execPath, ['--input-type=module', '-e', `await (${smoke})()`, JSON.stringify(removed)], {
       cwd: directory,

@@ -20,7 +20,7 @@ export function createFrontendRuntime({
   defaultRealtimeProvider = config.audioProvider,
   taskAnnouncementFactory = createTaskAnnouncementRuntime,
   frontendToolSources = [],
-  memoryService, sessionDigests = null, notesStore,
+  memoryService, agentMemory, sessionDigests = null, notesStore,
   taskOperations, backendRuntime, backendAvailability = null,
   respondAuthorization, respondInput, permissionPolicy,
   realtimeFrontendFactory,
@@ -40,7 +40,7 @@ export function createFrontendRuntime({
   const dependencies = {
     config, taskManager, inputAssets, conversationSync, realtimeProviderRegistry,
     defaultRealtimeProvider, taskAnnouncementFactory, frontendToolSources,
-    frontendToolSourcesReady, observers, memoryService, sessionDigests, notesStore,
+    frontendToolSourcesReady, observers, memoryService, agentMemory, sessionDigests, notesStore,
     taskOperations, backendRuntime, backendAvailability,
     respondAuthorization, respondInput, permissionPolicy, realtimeFrontendFactory,
     frontendRetrieval, frontendKnowledge, spawnThinkingDescription,

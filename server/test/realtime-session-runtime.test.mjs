@@ -1821,3 +1821,105 @@ test('input state separates client mute, host suspension and deactivation', asyn
   h.runtime.close()
   assert.equal(h.runtime.inputState().inputActive, false)
 })
+
+test('Qwen Live memory delegates before ASR completes, bypassing an unavailable backend', async t => {
+  const { createQwenLiveProtocol } = await import('../src/voice/providers/qwen-live-protocol.mjs')
+  const { MemoryRuntime } = await import('../src/agent-memory/runtime.mjs')
+  const { MockMemoryProvider } = await import('../src/agent-memory/providers/mock/provider.mjs')
+  const { buildLiveFrontendInstructions } = await import('../src/frontend/frontend-tools.mjs')
+  const provider = new MockMemoryProvider()
+  const agentMemory = new MemoryRuntime({ provider })
+  const h = harness(t, { agentMemory, backend: false, memoryService: null })
+  Object.assign(h.provider.capabilities, { nativeDelegation: true, automaticUserResponses: true })
+  const f = await h.connect()
+  assert.match(buildLiveFrontendInstructions(f.initialContext), /MEMORY \{"action":"search"/u)
+  const feed = event => [].concat(protocol.normalizeIncoming(event)).forEach(f.emit)
+  const protocol = createQwenLiveProtocol({ emit: feed, inputIdleMs: 20 })
+  protocol.normalizeIncoming({ type: 'session.created', session: { id: 'cloud' } })
+  t.after(() => protocol.sessionClose())
+  let turns = 0
+  async function delegate(transcript, op) {
+    const start = ++turns * 3000
+    const id = String(turns)
+    feed({ type: 'session.input_transcript.delta', delta: transcript, start_ms: start, end_ms: start + 500 })
+    const event = { type: 'session.delegation.created', event_id: 'e' + id, delegation_id: id,
+      summary: typeof op === 'string' ? op : 'MEMORY ' + JSON.stringify(op),
+      context: { messages: [{ role: 'user', audio_start_ms: start, audio_end_ms: start + 500 }] } }
+    feed(event)
+    feed(event)
+    await until(() => f.nativeUpdates.length >= turns)
+    const payload = protocol.delegationUpdate(f.nativeUpdates.at(-1))
+    assert.equal(payload.type, 'session.commentary.append')
+    assert.equal(payload.delegation_id, id)
+    return JSON.parse(payload.content)
+  }
+  assert.equal((await delegate('记一下门卡在玄关', { action: 'remember', content: '门卡在玄关' })).status, 'confirm_required')
+  assert.equal((await delegate('改成书房蓝盒子', { action: 'remember', content: '门卡在书房蓝盒子' })).status, 'confirm_required')
+  assert.equal(provider.users.size, 1)
+  assert.equal((await delegate('嗯，确认保存', { action: 'confirm' })).status, 'completed')
+  assert.equal((await delegate('门卡呢', { action: 'search', query: '门卡' })).items[0].content, '门卡在书房蓝盒子')
+  assert.equal((await delegate('别乱删', 'MEMORY delete it')).status, 'clarify')
+  assert.equal((await delegate('忘掉门卡位置', { action: 'delete', query: '门卡' })).status, 'confirm_required')
+  assert.equal((await delegate('行，删掉吧', { action: 'confirm' })).status, 'completed')
+  assert.equal((await delegate('门卡呢', { action: 'search', query: '门卡' })).status, 'not_found')
+  assert.equal(h.manager.list({ ownerId: h.ownerId }).length, 0)
+  assert.equal(f.nativeUpdates.length, turns)
+})
+
+test('Realtime agent memory exposes only the new tool and suppresses queued injections on interruption', async t => {
+  const { MemoryRuntime } = await import('../src/agent-memory/runtime.mjs')
+  const { MockMemoryProvider } = await import('../src/agent-memory/providers/mock/provider.mjs')
+  const { frontendTools, buildFrontendInstructions } = await import('../src/frontend/frontend-tools.mjs')
+  const provider = new MockMemoryProvider()
+  const agentMemory = new MemoryRuntime({ provider })
+  const h = harness(t, { agentMemory, memoryService: null })
+  await provider.remember({ userId: h.ownerId, requestId: 'seed' }, { content: '出差偏好东航' })
+  const f = await h.connect()
+  const names = frontendTools(f.initialContext).map(tool => tool.function.name)
+  assert.ok(names.includes('agent_memory'))
+  assert.ok(!names.includes('memory') && !names.includes('recall'))
+  assert.match(buildFrontendInstructions(f.initialContext), /偏好东航/u)
+  const queued = []
+  f.capabilities.contextOnlyItems = true
+  f.appendUserContext = (text, opts) => queued.push({ text, ...opts })
+  speak(f, 'travel', '出差行程')
+  await until(() => queued.length)
+  assert.equal(queued[0].shouldInject(), true)
+  speak(f, 'card', '门卡呢')
+  assert.equal(queued[0].shouldInject(), false)
+  f.emit({ type: 'response.created', response: { id: 'lookup' } })
+  f.emit({ type: 'response.function_call_arguments.done', response_id: 'lookup', name: 'agent_memory',
+    call_id: 'lookup-id', arguments: JSON.stringify({ action: 'search', query: '门卡' }) })
+  f.emit({ type: 'response.done', response: { id: 'lookup', status: 'completed' } })
+  await until(() => f.outputs.length)
+  assert.match(JSON.stringify(f.outputs[0].result), /not_found/)
+})
+
+test('opt-in ingest waits for completed replies, skips no-save turns and drains on close', async t => {
+  const { MemoryRuntime } = await import('../src/agent-memory/runtime.mjs')
+  const { MockMemoryProvider } = await import('../src/agent-memory/providers/mock/provider.mjs')
+  const provider = new MockMemoryProvider()
+  const batches = []
+  provider.ingest = async (_, messages) => {
+    batches.push(messages.map(message => [message.role, message.content]))
+    return { ok: true }
+  }
+  const conversationSync = new ConversationSync()
+  const agentMemory = new MemoryRuntime({ provider, conversationSync, autoIngest: true })
+  const h = harness(t, { agentMemory, conversationSync, memoryService: null })
+  const f = await h.connect()
+  speak(f, 'a', '你好')
+  f.emit({ type: 'response.created', response: { id: 'first' } })
+  f.emit({ type: 'response.audio_transcript.done', response_id: 'first', transcript: '你好呀' })
+  assert.deepEqual(batches, [])
+  f.emit({ type: 'response.done', response: { id: 'first', status: 'completed' } })
+  await until(() => batches.length === 1)
+  speak(f, 'b', '别记这条')
+  f.emit({ type: 'response.created', response: { id: 'second' } })
+  f.emit({ type: 'response.audio_transcript.done', response_id: 'second', transcript: '好的' })
+  f.emit({ type: 'response.done', response: { id: 'second', status: 'completed' } })
+  speak(f, 'c', '再见')
+  h.runtime.close()
+  await agentMemory.close()
+  assert.deepEqual(batches, [[['user', '你好'], ['assistant', '你好呀']], [['user', '再见']]])
+})

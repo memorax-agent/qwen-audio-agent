@@ -47,6 +47,8 @@ export class RealtimeInputRuntime {
     shouldEnsurePermissionResponse,
     ensurePermissionResponseFor,
     reportFrontendError,
+    onUserTranscript = () => {},
+    onInputStarted = () => {},
     onSpeechStarted = () => {},
     onSpeechStopped = () => {},
     createInputTurnId = () => `text_${randomUUID().replaceAll('-', '')}`,
@@ -69,6 +71,8 @@ export class RealtimeInputRuntime {
     this.ensurePermissionResponseFor = ensurePermissionResponseFor
     this.reportFrontendError = reportFrontendError
     this.onSpeechStarted = onSpeechStarted
+    this.onUserTranscript = onUserTranscript
+    this.onInputStarted = onInputStarted
     this.onSpeechStopped = onSpeechStopped
     this.createInputTurnId = createInputTurnId
   }
@@ -113,6 +117,7 @@ export class RealtimeInputRuntime {
     const started = this.turns.beginVoice(event.item_id)
     if (!started.accepted) return
     this.clearResponseCandidate()
+    this.onInputStarted(started.context)
     this.onSpeechStarted({
       turnId: started.context.turnId,
       source: 'realtime_provider',
@@ -146,6 +151,7 @@ export class RealtimeInputRuntime {
   #startTranscript(event) {
     const started = this.turns.beginVoice(event.item_id)
     if (!started.accepted) return
+    this.onInputStarted(started.context)
     // Some providers deliver transcription without a VAD start. Associate
     // the text with a voice turn without interrupting ongoing playback.
     this.turns.endSpeech()
@@ -260,6 +266,7 @@ export class RealtimeInputRuntime {
     }
     if (!revision) this.turns.commit(transcriptTurn)
     this.transcripts.record(transcriptTurn.turnId, transcript)
+    this.onUserTranscript({ ...transcriptTurn, transcript, revision })
     if (!revision && this.shouldEnsurePermissionResponse(transcriptTurn)) {
       this.ensurePermissionResponseFor(transcriptTurn)
     }
@@ -329,6 +336,7 @@ export class RealtimeInputRuntime {
     })
     this.getFrontend()?.cancel({ reason: 'user_interruption' })
     this.transcripts.record(inputTurnId, text || display)
+    this.onUserTranscript({ ...inputContext, transcript: text || display })
     this.transcripts.recordParts(inputTurnId, inputFileParts(parts))
     this.conversationSync.record({
       ownerId: this.ownerId,

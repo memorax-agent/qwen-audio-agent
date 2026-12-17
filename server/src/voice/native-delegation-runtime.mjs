@@ -41,11 +41,11 @@ function taskInput(units, assets, context) {
  * render structured input requests using their own supported reply mechanism. */
 export class NativeDelegationRuntime {
   constructor({ taskManager, taskOperations, ownerId, sessionId, backendAvailability,
-    getFrontend, getTurn, getInputContext = () => null, inputAssets, onResult = () => {},
+    getFrontend, getTurn, getInputContext = () => null, inputAssets, onResult = () => {}, intercept,
     onPresentRequest = () => {}, onError = () => {},
   }) {
     Object.assign(this, { taskManager, taskOperations, ownerId, sessionId, backendAvailability,
-      getFrontend, getTurn, getInputContext, inputAssets, onResult, onPresentRequest, onError })
+      getFrontend, getTurn, getInputContext, inputAssets, onResult, onPresentRequest, onError, intercept })
     this.bindings = new Map()
     this.tasks = new Map()
     this.stateBinding = null
@@ -178,7 +178,7 @@ export class NativeDelegationRuntime {
     const key = JSON.stringify([frontend.connectionId, event.providerSessionId, event.delegationId])
     const binding = this.binding(key, event.delegationId, event.providerSessionId)
     if (!binding || !this.current(binding)) return false
-    if (binding.events.has(event.eventId)) return Boolean(binding.taskId)
+    if (binding.events.has(event.eventId)) return Boolean(binding.taskId || binding.intercepted)
     if (binding.events.size >= MAX_UPDATES) {
       this.onError(new Error('当前委派的更新数量已达上限。'))
       return false
@@ -193,6 +193,15 @@ export class NativeDelegationRuntime {
     const context = { ownerId: this.ownerId, sessionId: this.sessionId,
       ...(inputContext ? { turnId: inputContext.turnId, turnGeneration: inputContext.turnGeneration } : {}) }
     try {
+      if (!binding.taskId && this.intercept) {
+        const result = this.intercept(event, context)
+        if (result) {
+          binding.intercepted = true
+          result.then(update => this.enqueue(binding, update)).catch(this.onError)
+          return true
+        }
+        if (binding.intercepted) return false
+      }
       this.assertAvailable()
       // Providers supply execution-ready text, not their native context schema.
       // Later additions update the same task without resubmitting its base input.
@@ -325,6 +334,7 @@ export class NativeDelegationRuntime {
             ...(update.request ? { request: update.request } : { content: update.content }),
             ...(update.error ? { error: update.error } : {}),
           })
+          update.onReceipt?.(receipt)
           if (this.current(binding) && receipt?.accepted && update.requestId && update.current()) {
             this.onPresentRequest(update.requestId)
           }
