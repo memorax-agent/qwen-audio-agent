@@ -18,6 +18,9 @@ export function gatewayReferenceClientCapabilities(clientType = 'web') {
     ...(input.resource ? [GatewayClientCapability.INPUT_FILE] : []),
     GatewayClientCapability.PLAYBACK_RECEIPTS,
     GatewayClientCapability.TASK_COMMANDS,
+    ...([GatewayReferenceClientType.WEB, GatewayReferenceClientType.MOBILE].includes(clientType)
+      ? [GatewayClientCapability.CODEX_SESSIONS]
+      : []),
     GatewayClientCapability.PERMISSION_RESPOND,
     GatewayClientCapability.CONVERSATION_HISTORY,
     GatewayClientCapability.CLIENT_EVENTS,

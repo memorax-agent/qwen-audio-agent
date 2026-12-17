@@ -11,6 +11,7 @@ import {
   mobilePairingRequest,
   mobilePinnedTransport,
   onMobileUrlOpen,
+  onMobileBack,
   removeMobileGatewayProfile,
   saveMobileGatewayProfile,
   scanGatewayPairingCode,
@@ -111,10 +112,7 @@ function MobileApp() {
   }
 
   if (profile && WebApp) return <div className="mobile-runtime">
-    <button className="mobile-disconnect" type="button" onClick={disconnect}>
-      断开
-    </button>
-    <WebApp />
+    <WebApp onMobileBack={onMobileBack} onDisconnect={disconnect} />
   </div>
 
   return <main className="mobile-onboarding">

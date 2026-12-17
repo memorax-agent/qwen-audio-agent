@@ -87,6 +87,29 @@ async function waitUntil(predicate, timeoutMs = 2000) {
   throw new Error('Gateway condition was not met')
 }
 
+test('the Codex tab is negotiated only for the configured personal owner', async t => {
+  const { server, gateway } = gatewayHarness({
+    identityManager: { resolveUpgrade: req => ({ ownerId: req.headers['x-test-owner'] }) },
+    clientCommandRuntime: {
+      nativeCodexSessions: { socketPath: '/example.sock', ownerId: 'user_one' },
+    },
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    await gateway.close()
+    await new Promise(resolve => server.close(resolve))
+  })
+  for (const ownerId of ['user_one', 'user_two']) {
+    const client = await connect(server, createGatewaySessionHello({
+      clientType: 'mobile',
+      capabilities: [GatewayClientCapability.INPUT_TEXT, GatewayClientCapability.CODEX_SESSIONS],
+    }), { headers: { 'x-test-owner': ownerId } })
+    const ready = await waitFor(client.received, event => event.type === 'session.ready')
+    assert.equal(ready.capabilities.includes(GatewayClientCapability.CODEX_SESSIONS), ownerId === 'user_one')
+    client.socket.close()
+  }
+})
+
 test('a muted voice-capable client can claim voice after unmute', async t => {
   const { server, gateway } = gatewayHarness()
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -304,6 +327,7 @@ test('5.x connect and 7.0 session.hello share one Gateway business path', async 
       GatewayClientCapability.INPUT_TEXT,
       GatewayClientCapability.CLIENT_EVENTS,
       GatewayClientCapability.TASK_COMMANDS,
+      GatewayClientCapability.CODEX_SESSIONS,
     ],
   }))
   const ready = await waitFor(modern.received, event => event.type === 'session.ready')

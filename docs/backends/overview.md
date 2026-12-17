@@ -110,3 +110,7 @@ Pi handles work in the current Session with its own tools.
 To keep the Gateway running, see [Run the Gateway](../operations/gateway.md).
 See [common settings](../configuration/backend.md) for configuration and permissions, and
 [backend-specific settings](configuration.md) for models, commands, and directories.
+
+## Existing Codex sessions
+
+[Existing Codex sessions](../guides/codex-native-sessions.md)

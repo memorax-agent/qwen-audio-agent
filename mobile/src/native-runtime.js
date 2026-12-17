@@ -90,3 +90,8 @@ export function onMobileUrlOpen(listener) {
     handle?.remove()
   }
 }
+
+export function onMobileBack(listener) {
+  const handle = CapacitorApp.addListener('backButton', listener)
+  return () => { void handle.then(subscription => subscription.remove()) }
+}

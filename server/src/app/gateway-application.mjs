@@ -1,3 +1,4 @@
+import { NativeCodexSessions } from '../backend/native-codex/native-sessions.mjs'
 import { registerGatewayHttpRoutes } from './gateway-http-routes.mjs'
 import { optionalModuleFactories } from './optional-modules.mjs'
 import { OperationAudit } from '../core/operation-audit.mjs'
@@ -352,8 +353,17 @@ if (!optionalServices.agentMemory && config.sessionDigestEnabled) {
       })
     : null
 }
+const nativeCodexSessions = config.codexSocket && !clientCommandRuntime
+  ? new NativeCodexSessions({
+      socketPath: config.codexSocket,
+      paneSocket: config.codexPaneSocket,
+      ownerId: config.personalOwnerId,
+      stateDirectory: config.stateDirectory || resolve(config.root, 'state'),
+    })
+  : null
 const app = express()
 const runtimeCommands = clientCommandRuntime || new GatewayClientCommandRuntime({
+  nativeCodexSessions,
   taskManager,
   taskOperations,
   conversationHistory: conversationHistoryRuntime,
@@ -507,6 +517,7 @@ let closePromise = null
 const close = () => {
   if (closePromise) return closePromise
   closePromise = Promise.resolve().then(async () => {
+    nativeCodexSessions?.close()
     backendAvailability.close()
     unsubscribeOfflineNotifications?.()
     reminderScheduler?.close()

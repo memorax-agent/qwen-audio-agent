@@ -245,6 +245,8 @@ const frontendProfileConfiguration = resolveFrontendProfileConfiguration({
 })
 
 export const config = {
+  codexSocket: process.env.QWEN_AUDIO_CODEX_SOCKET || '',
+  codexPaneSocket: process.env.QWEN_AUDIO_CODEX_PANE_SOCKET || '',
   root,
   configDirectory: runtimeEnvironment.configDirectory,
   dataDirectory: runtimeEnvironment.dataDirectory,

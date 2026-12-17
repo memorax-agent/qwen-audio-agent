@@ -252,6 +252,8 @@ export default function useRealtimeVoice({
     createGatewayClientState,
   )
   const [inputReady, setInputReady] = useState(false)
+  const [missingProvider, setMissingProvider] = useState(false)
+  const [codexAvailable, setCodexAvailable] = useState(false)
   const [imageBufferAvailable, setImageBufferAvailable] = useState(false)
   const additionalCapabilitiesSignature = JSON.stringify(additionalCapabilities)
   const clientToolsSignature = JSON.stringify(clientTools)
@@ -697,7 +699,10 @@ export default function useRealtimeVoice({
     const mutedResponses = mutedPlaybackResponses.current
     const handleEvent = event => {
       dispatchClientState(event)
-      if (event.type === GatewayServerEvent.VOICE_READY) environmentState.setReady(true)
+      if (event.type === GatewayServerEvent.VOICE_READY) {
+        environmentState.setReady(true)
+        setMissingProvider(false)
+      }
       if (event.type === GatewayServerEvent.VOICE_CONNECTION && event.state !== 'connected') {
         environmentState.setReady(false)
       }
@@ -758,7 +763,10 @@ export default function useRealtimeVoice({
           markAudioDone(event.responseId)
         }
       }
-      if (event.type === GatewayServerEvent.ERROR) setError(event.message)
+      if (event.type === GatewayServerEvent.ERROR) {
+        if (/QWEN_AUDIO_REALTIME_(API_KEY|URL)/.test(event.message || '')) setMissingProvider(true)
+        setError(event.message)
+      }
       eventRef.current?.(event)
     }
     const client = new GatewayClient({
@@ -814,6 +822,7 @@ export default function useRealtimeVoice({
           dispatchClientState(connectedEvent)
           eventRef.current?.(connectedEvent)
         } else if (status.state === 'ready') {
+          setCodexAvailable(status.event?.capabilities?.includes(GatewayClientCapability.CODEX_SESSIONS) === true)
           takeoverRef.current = false
           publishPresence()
           setImageBufferAvailable(
@@ -1142,15 +1151,18 @@ export default function useRealtimeVoice({
     sendSocketEvent({ type: GatewayClientEvent.WAKE })
   ), [sendSocketEvent])
 
-  const requestGateway = useCallback((type, payload = {}) => {
+  const requestGateway = useCallback((type, payload = {}, options) => {
     const client = socketRef.current
     if (!client?.request) {
       return Promise.reject(Object.assign(new Error('Gateway 尚未连接'), {
         code: 'client_not_ready',
       }))
     }
-    return client.request(type, payload)
+    return client.request(type, payload, options)
   }, [])
+  const codexRequest = useCallback(payload => requestGateway(
+    GatewayClientProtocolEvent.CODEX_REQUEST, payload, { timeoutMs: 30000 },
+  ).then(result => result.result), [requestGateway])
   const listTasks = useCallback(options => requestGateway(
     GatewayClientProtocolEvent.TASK_LIST,
     options,
@@ -1238,6 +1250,9 @@ export default function useRealtimeVoice({
     sendImageFrame,
     clearImageBuffer,
     listTasks,
+    missingProvider,
+    codexAvailable,
+    codexRequest,
     getTask,
     cancelTask,
     respondPermission,

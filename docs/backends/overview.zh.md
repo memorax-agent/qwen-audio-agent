@@ -122,3 +122,7 @@ Session 工具和第三层独立任务委派；Pi 会使用自身工具在当前
 希望 Gateway 常驻时，见[Gateway 运行与常驻](../operations/gateway.zh.md)。
 后台配置与权限见[通用设置](../configuration/backend.zh.md)，模型、命令和目录等后端差异见
 [各后台详细配置](configuration.zh.md)。
+
+## 接入现有 Codex 会话
+
+[接入现有 Codex 会话](../guides/codex-native-sessions.zh.md)

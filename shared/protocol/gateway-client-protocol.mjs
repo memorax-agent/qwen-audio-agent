@@ -16,6 +16,8 @@ export const GATEWAY_CLIENT_OCCUPIED_CLOSE_CODE = 4002
 export const GATEWAY_CLIENT_REVOKED_CLOSE_CODE = 4003
 
 export const GatewayClientProtocolEvent = Object.freeze({
+  CODEX_REQUEST: 'codex.session.request',
+  CODEX_RESULT: 'codex.session.result',
   SESSION_HELLO: 'session.hello',
   SESSION_READY: 'session.ready',
   SESSION_PING: 'session.ping',
@@ -53,6 +55,7 @@ export const GatewayClientProtocolEvent = Object.freeze({
 })
 
 export const GatewayClientCapability = Object.freeze({
+  CODEX_SESSIONS: 'codex.sessions',
   INPUT_AUDIO: 'input.audio',
   INPUT_TEXT: 'input.text',
   INPUT_IMAGE: 'input.image',
@@ -86,6 +89,7 @@ export const GATEWAY_CLIENT_KNOWN_CAPABILITIES = Object.freeze(
 )
 
 export const GATEWAY_CLIENT_IMPLEMENTED_CAPABILITIES = Object.freeze([
+  GatewayClientCapability.CODEX_SESSIONS,
   GatewayClientCapability.INPUT_AUDIO,
   GatewayClientCapability.INPUT_TEXT,
   GatewayClientCapability.INPUT_IMAGE,
@@ -388,6 +392,16 @@ export const GatewaySessionReplayResultSchema = GatewayServerEnvelopeSchema.exte
 })
 
 const GATEWAY_RUNTIME_CLIENT_MESSAGE_SCHEMAS = Object.freeze({
+  [GatewayClientProtocolEvent.CODEX_REQUEST]: GatewayClientEnvelopeSchema.extend({
+    type: z.literal(GatewayClientProtocolEvent.CODEX_REQUEST),
+    action: z.enum(['list', 'history', 'attach', 'detach', 'send', 'cancel', 'permission']),
+    revision: z.string().max(64).optional(),
+    threadId: IdentifierSchema.optional(),
+    cursor: z.string().max(2048).optional(),
+    requestId: IdentifierSchema.optional(),
+    text: z.string().max(32000).optional(),
+    decision: z.enum(['accept', 'decline']).optional(),
+  }),
   [GatewayClientProtocolEvent.CLIENT_PRESENCE_UPDATE]: GatewayClientEnvelopeSchema.extend({
     type: z.literal(GatewayClientProtocolEvent.CLIENT_PRESENCE_UPDATE),
     state: z.enum(['active', 'sleeping']),
@@ -407,6 +421,11 @@ const GATEWAY_RUNTIME_CLIENT_MESSAGE_SCHEMAS = Object.freeze({
 })
 
 const GATEWAY_RUNTIME_SERVER_MESSAGE_SCHEMAS = Object.freeze({
+  [GatewayClientProtocolEvent.CODEX_RESULT]: GatewayClientEnvelopeSchema.extend({
+    type: z.literal(GatewayClientProtocolEvent.CODEX_RESULT),
+    request_event_id: IdentifierSchema,
+    result: z.record(z.string(), z.unknown()),
+  }),
   [GatewayClientProtocolEvent.CLIENT_EVENT_PUBLISH_RESULT]: GatewayClientEventPublishResultSchema,
   [GatewayClientProtocolEvent.SESSION_OUTPUT_VOICE_UPDATED]: GatewaySessionOutputVoiceUpdatedSchema,
   [GatewayClientProtocolEvent.CLIENT_ACTION_REQUEST]: GatewayClientActionRequestSchema,
@@ -422,6 +441,7 @@ const GATEWAY_RUNTIME_SERVER_MESSAGE_SCHEMAS = Object.freeze({
 })
 
 const GATEWAY_RUNTIME_REQUIRED_CAPABILITIES = Object.freeze({
+  [GatewayClientProtocolEvent.CODEX_REQUEST]: GatewayClientCapability.CODEX_SESSIONS,
   [GatewayClientProtocolEvent.CLIENT_PRESENCE_UPDATE]: GatewayClientCapability.CLIENT_PRESENCE,
   [GatewayClientProtocolEvent.INPUT_IMAGE_APPEND]: GatewayClientCapability.INPUT_IMAGE_BUFFER,
   [GatewayClientProtocolEvent.INPUT_IMAGE_CLEAR]: GatewayClientCapability.INPUT_IMAGE_BUFFER,

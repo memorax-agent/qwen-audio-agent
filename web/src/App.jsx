@@ -1,3 +1,4 @@
+import CodexSessionsPanel from './CodexSessionsPanel.jsx'
 import {
   useCallback,
   useEffect,
@@ -198,7 +199,7 @@ function upsertTask(items, taskId, update, fallback) {
   return next
 }
 
-export default function App() {
+export default function App({ onDisconnect, onMobileBack } = {}) {
   const [desktopClientSettings, setDesktopClientSettings] = useState(
     () => initialDesktopClientSettings(window.location.search),
   )
@@ -249,6 +250,10 @@ export default function App() {
   const [taskClock, setTaskClock] = useState(Date.now)
   const [desktopTasksCollapsed, setDesktopTasksCollapsed] = useState(false)
   const [showKnowledgeLibrary, setShowKnowledgeLibrary] = useState(false)
+  const [mode, setMode] = useState(() => {
+    try { return localStorage.getItem('qwa.workspace') } catch { return null }
+  })
+  const [codexMode, setCodexMode] = useState(false)
   const [desktopTaskLayout, setDesktopTaskLayout] = useState({
     placement: 'below',
     orbOffsetX: 0,
@@ -929,9 +934,9 @@ export default function App() {
   )
   const voice = useRealtimeVoice({
     sessionId,
-    enabled: voiceEnabled || voiceEnabledForWakeWord,
+    enabled: !codexMode && (voiceEnabled || voiceEnabledForWakeWord),
     suspended: desktopOrbMode && desktopLifecycle === 'hidden' && !wakeWordEnabled,
-    outputMuted: false,
+    outputMuted: codexMode,
     // WebUI and desktop share one control contract: the toggle only changes
     // microphone capture and never closes or interrupts the output stream.
     inputOnlyMute: true,
@@ -958,6 +963,27 @@ export default function App() {
     },
   })
   gatewayCommandsRef.current = voice
+  const hasCodex = !desktopOrbMode && voice.codexAvailable
+  const missingProvider = voice.missingProvider && hasCodex
+  const chooseMode = next => {
+    setMode(next)
+    try { localStorage.setItem('qwa.workspace', next) } catch { /* private browsing */ }
+  }
+  useEffect(() => {
+    if (!hasCodex) { setCodexMode(false); return }
+    // With no configured voice provider, land directly on a usable session list.
+    if (!mode && missingProvider && !document.querySelector('.multimodal-composer textarea')?.value) {
+      setMode('codex')
+      return
+    }
+    setCodexMode(mode === 'codex')
+    if (mode === 'codex') {
+      setVoiceEnabled(false)
+      setWaitingForVoice(false)
+      setVideoCallOpen(false)
+      setShowKnowledgeLibrary(false)
+    }
+  }, [hasCodex, mode, missingProvider])
   const publishClientState = voice.publishClientState
   useEffect(() => {
     if (!desktopOrbMode) return
@@ -1244,6 +1270,7 @@ export default function App() {
   }, [])
 
   const sendComposerInput = parts => {
+    if (codexMode || missingProvider) return false
     // Sending is a browser user gesture, so it is also the earliest reliable
     // point to unlock audio playback while the microphone remains muted.
     voice.activateAudio()
@@ -1522,8 +1549,8 @@ export default function App() {
   </article>
 
   return <main className={`app${
-    desktopOrbMode ? ' desktop-conversation-panel desktop-light-surface' : ''
-  }`} data-orb-skin={desktopOrbMode ? activeOrbSkin : undefined}
+    desktopOrbMode ? ' desktop-conversation-panel desktop-light-surface' : hasCodex ? ' with-workspaces' : ''
+  }`} data-codex={codexMode} data-orb-skin={desktopOrbMode ? activeOrbSkin : undefined}
     style={desktopOrbMode ? { '--orb-skin-color': spriteColor } : undefined}>
     <header>
       <div className="brand">
@@ -1550,8 +1577,9 @@ export default function App() {
           : <small>{t('模型能力信息不可用')}</small>}
       </div>
       <div className="status">
-        <i className={orbVisualState} /><span>{labelFor(orbVisualState)}</span>
+        <i className={orbVisualState} /><span>{missingProvider ? t('未配置') : labelFor(orbVisualState)}</span>
       </div>
+      {onDisconnect && <button type="button" className="mobile-disconnect" onClick={onDisconnect}>{t('断开')}</button>}
       {/* 资料库入口只在 web 模式给：桌面悬浮球的 header 已经紧到把「新会话」
           压成一个「＋」，再塞一个文字按钮会挤掉语音按钮 */}
       {!desktopOrbMode && (
@@ -1575,6 +1603,7 @@ export default function App() {
           voiceEnabled ? 'active' : '',
           waitingForVoice ? 'waiting' : '',
         ].filter(Boolean).join(' ')}
+        disabled={missingProvider}
         aria-label={voiceControlLabel}
         title={compactVoiceControl ? voiceControlLabel : undefined}
         onClick={() => {
@@ -1611,14 +1640,15 @@ export default function App() {
       <div className="hero">
         <button
           className={`orb ${orbVisualState}`}
+          disabled={missingProvider}
           onClick={handleVoiceOrbClick}
           aria-label={t('语音交互')}
         >
           <span />
         </button>
         <p>VOICE FRONTEND</p>
-        <h1>{t('你说，我来调度。')}</h1>
-        <small>{voice.error || activity}</small>
+        <h1>{missingProvider ? t('Qwen 语音暂不可用') : t('你说，我来调度。')}</h1>
+        <small>{missingProvider ? t('服务器尚未配置实时模型，Codex 会话仍可使用。') : voice.error || activity}</small>
       </div>
 
       <div
@@ -1633,7 +1663,10 @@ export default function App() {
           )
         }}
       >
-        {!turns.length && <div className="empty">
+        {!turns.length && missingProvider && <div className="empty">
+          <button className="cx-open" onClick={() => chooseMode('codex')}>{t('打开 Codex 会话')} →</button>
+        </div>}
+        {!turns.length && !missingProvider && <div className="empty">
           <b>{t('试着说')}</b>
           <span>{t('“帮我查一下今天的 AI 新闻，并整理成三点摘要。”')}</span>
         </div>}
@@ -1663,10 +1696,22 @@ export default function App() {
         />
       </div>}
       {composerEnabled && <MultimodalComposer
+        blockedReason={missingProvider ? t('Qwen 未配置，消息未发送。') : ''}
         onSend={sendComposerInput}
         compact={desktopOrbMode}
       />}
 
     </section>
+    {hasCodex && <>
+      <CodexSessionsPanel onMobileBack={onMobileBack} active={codexMode} codexRequest={voice.codexRequest} />
+      <nav className="workspace-tabs" aria-label={t('切换模式')}>
+        <button aria-pressed={!codexMode} onClick={() => chooseMode('qwen')}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4" /></svg>Qwen
+        </button>
+        <button className="codex-sessions-toggle" aria-label={t('Codex 会话')} aria-pressed={codexMode} onClick={() => chooseMode('codex')}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7" /></svg>Codex
+        </button>
+      </nav>
+    </>}
   </main>
 }

@@ -34,6 +34,7 @@ function filePart(file, sourceType = 'file') {
 
 export default function MultimodalComposer({
   onSend,
+  blockedReason,
   compact = false,
 }) {
   const [text, setText] = useState('')
@@ -73,7 +74,7 @@ export default function MultimodalComposer({
       ...attachments.map(item => item.part),
     ])
     if (!onSend(parts)) {
-      setError(t('Gateway 尚未连接'))
+      setError(blockedReason || t('Gateway 尚未连接'))
       return
     }
     // Reads started for the submitted draft must not populate the next one.

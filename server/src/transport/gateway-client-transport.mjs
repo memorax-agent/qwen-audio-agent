@@ -173,10 +173,14 @@ export function attachGatewayClientTransport(server, {
     }
     const clientProtocol = new GatewayClientProtocolSession({
       sessionId,
-      supportedCapabilities: hello => supportedClientCapabilities.filter(capability => (
-        capability !== GatewayClientCapability.INPUT_IMAGE_BUFFER
-        || frontendRuntime.supportsImageInput(hello.connection?.provider)
-      )),
+      supportedCapabilities: hello => supportedClientCapabilities.filter(capability => {
+        if (capability === GatewayClientCapability.CODEX_SESSIONS) {
+          const codex = clientCommandRuntime?.nativeCodexSessions
+          return Boolean(codex?.socketPath && ownerId && ownerId === codex.ownerId)
+        }
+        return capability !== GatewayClientCapability.INPUT_IMAGE_BUFFER
+          || frontendRuntime.supportsImageInput(hello.connection?.provider)
+      }),
       replayBuffer,
     })
     clientProtocolSessions.set(ws, clientProtocol)

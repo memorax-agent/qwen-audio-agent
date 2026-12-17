@@ -11,6 +11,7 @@ import {
 } from '../protocol/gateway-client-protocol.mjs'
 
 const RESULT_TYPES = new Set([
+  GatewayClientProtocolEvent.CODEX_RESULT,
   GatewayClientProtocolEvent.CLIENT_EVENT_PUBLISH_RESULT,
   GatewayClientProtocolEvent.SESSION_OUTPUT_VOICE_UPDATED,
   GatewayClientProtocolEvent.TASK_CREATE_RESULT,

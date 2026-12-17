@@ -38,6 +38,7 @@ export class RuntimeCommandError extends Error {
 
 export class GatewayClientCommandRuntime {
   constructor({
+    nativeCodexSessions,
     taskManager,
     backendRuntime,
     conversationHistory,
@@ -50,6 +51,7 @@ export class GatewayClientCommandRuntime {
     if (!taskManager) throw new TypeError('taskManager is required')
     if (!taskOperations && !backendRuntime) throw new TypeError('backendRuntime is required')
     if (!conversationHistory) throw new TypeError('conversationHistory is required')
+    this.nativeCodexSessions = nativeCodexSessions
     this.taskManager = taskManager
     this.conversationHistory = conversationHistory
     this.taskOperations = taskOperations || new TaskOperations({
@@ -62,6 +64,16 @@ export class GatewayClientCommandRuntime {
     const requestEventId = clean(message?.event_id)
     const common = { request_event_id: requestEventId }
     switch (message?.type) {
+      case GatewayClientProtocolEvent.CODEX_REQUEST: {
+        if (!this.nativeCodexSessions) throw new RuntimeCommandError('unavailable', 'Native Codex sessions are disabled')
+        const service = this.nativeCodexSessions
+        const result = message.action === 'list'
+          ? await service.list(context)
+          : message.action === 'history'
+            ? await service.history(message.threadId, message.cursor, context, message.revision)
+            : await service.execute(message.threadId, message.action, message, context)
+        return { type: GatewayClientProtocolEvent.CODEX_RESULT, ...common, result }
+      }
       case GatewayClientProtocolEvent.TASK_CREATE:
         return {
           type: GatewayClientProtocolEvent.TASK_CREATE_RESULT,

@@ -4,6 +4,7 @@
 
 ### 新增功能
 
+- WebUI 和手机端可在 Qwen 与 Codex 间切换，按 tmux 窗格查找现有 Codex 会话、查看历史、发送指令、停止任务及手动处理授权。管理员配置共享 Codex 服务的本地套接字后，个人所有者即可使用此功能。
 - Google 语音前台新增 Gemini 4 Live、Gemini 3.1 Flash Live Preview 和 Gemini 2.5 Flash Native Audio Preview 12-2025 可选模型。
 - 新增全局语音开关快捷键：桌面端在任意应用中按下即可开/关麦克风监听，与点击麦克风按钮
   走同一状态机（静音/开启/等待语音释放）；默认 `CommandOrControl+Shift+M`，可在设置中录制

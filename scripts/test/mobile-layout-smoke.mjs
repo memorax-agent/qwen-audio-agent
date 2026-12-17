@@ -20,12 +20,13 @@ const microphone = `<svg viewBox="0 0 24 24" aria-hidden="true">
   <rect x="9" y="3.5" width="6" height="11" rx="3" />
   <path d="M6.5 11.5a5.5 5.5 0 0 0 11 0M12 17v3m-3 0h6" />
 </svg>`
-const appMarkup = (mobile = true) => `<main class="app">
+const appMarkup = (mobile = true) => `<main class="app with-workspaces">
     <header>
       <div class="brand"><span>V</span><div>qwen-audio-agent<small>REALTIME VOICE · LIVE</small></div></div>
       <a class="backend">Backend</a>
       <div class="model-status"><b>Realtime model</b><small>audio</small></div>
       <div class="status"><i class="listening"></i><span>正在听你说</span></div>
+      ${mobile ? '<button class="mobile-disconnect" type="button">断开</button>' : ''}
       <button class="ghost" data-action="knowledge" type="button">资料库</button>
       <button class="ghost" data-action="new-session" type="button">新会话</button>
       <button class="voice active" aria-label="麦克风静音" type="button">${mobile ? microphone : '麦克风静音'}</button>
@@ -50,9 +51,9 @@ const appMarkup = (mobile = true) => `<main class="app">
         <button class="composer-send" type="submit">发送</button>
       </div></form>
     </section>
+    <nav class="workspace-tabs"><button>Qwen</button><button data-action="codex">Codex</button></nav>
   </main>`
 const markup = `<div id="root"><div class="mobile-runtime">
-  <button class="mobile-disconnect" type="button">断开</button>
   ${appMarkup()}
 </div></div>`
 
@@ -114,7 +115,9 @@ async function pauseAnimations(page) {
 // CI installs Playwright's bundled Chromium. Local runs can opt into an
 // installed browser without making branded Chrome a test prerequisite.
 const channel = process.env.QWEN_BROWSER_CHANNEL?.trim()
-const browser = await chromium.launch({ headless: true, ...(channel ? { channel } : {}) })
+const browser = await chromium.launch({ headless: true, ...(channel ? { channel } : {}),
+  ...(process.env.QWEN_APP_TEST_BROWSER ? { executablePath: process.env.QWEN_APP_TEST_BROWSER } : {}),
+})
 try {
   const page = await browser.newPage({ reducedMotion: 'reduce' })
   await page.route('**/*', route => route.abort())
@@ -144,7 +147,7 @@ try {
       const selectors = [
         '.app', '.app > header', '.workspace', ...(active ? [] : ['.hero .orb']), '.messages',
         '.multimodal-composer', '.composer-attach', '.composer-photo', '.composer-send',
-        '.voice', '.mobile-disconnect',
+        '.voice', '.mobile-disconnect', '[data-action="codex"]',
         ...(width > 600 ? ['[data-action="knowledge"]', '[data-action="new-session"]'] : []),
       ]
       const boxes = await page.evaluate(selectors => {
@@ -171,7 +174,7 @@ try {
       assert.ok(boxes['.messages'].contentHeight >= 20, `${name}: messages have no readable content space`)
       assert.ok(boxes['.voice'].height >= 44, `${name}: microphone touch target is too small`)
       assert.ok(boxes['.voice'].width >= 44, `${name}: microphone touch target is too narrow`)
-      for (const selector of [...(active ? [] : ['.hero .orb']), '.voice', '.composer-photo',
+      for (const selector of [...(active ? [] : ['.hero .orb']), '.voice', '.composer-photo', '[data-action="codex"]',
         ...(width > 600 ? ['[data-action="knowledge"]', '[data-action="new-session"]'] : [])]) {
         await assertClickable(page, selector, name)
       }
