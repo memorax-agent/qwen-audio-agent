@@ -26,23 +26,21 @@ export class MemoryRuntime {
     return this.provider.search(ctx, query, { limit })
   }
 
-  async locate(ctx, query) {
-    const matches = await this.search(ctx, query)
-    return [...new Map(matches.map(m => [m.id, m])).values()]
-  }
-
   // Committed writes outlive playback and transport cancellation.
-  commit(ctx, { action, input, id }) {
+  commit(ctx, { action, input, query }) {
     const write = async () => {
-      const result = action === 'remember' ? await this.provider.remember(ctx, input)
-        : action === 'update' ? await this.provider.update(ctx, id, input)
-          : await this.provider.delete(ctx, id)
-      if (result.ok === true && action !== 'remember') {
+      const result = action === 'forget'
+        ? await this.provider.forget(ctx, query)
+        : await this.provider.remember(ctx, input)
+      if (action === 'forget' && result.ok === true && result.deletedCount === 0) {
+        return { ok: false, deletedCount: 0, error: 'not_found' }
+      }
+      if (result.ok === true) {
         for (const [controller, ownerId] of this.workQueries) {
           if (ownerId === ctx.userId) controller.abort()
         }
         for (const session of this.sessions) {
-          if (session.ownerId === ctx.userId) session.invalidate(id)
+          if (session.ownerId === ctx.userId) session.invalidate()
         }
       }
       return result

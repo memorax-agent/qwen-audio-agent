@@ -17,6 +17,36 @@ function terms(text) {
   return result
 }
 
+// Only the mock approximates topics. Keep separate objects and preference
+// dimensions distinct, even if they share a location or a travel keyword.
+function normalize(text) {
+  return text.toLowerCase().replace(/[\s，,。！!？?]+/gu, '').replace(/^我[的把]?/u, '').replace(/门禁卡/gu, '门卡')
+}
+
+function topic(text) {
+  const value = normalize(text)
+  const location = /^(.+?)(?:的)?(?:位置(?:是|在)|放到|放在|挪到|移到|存放于|在).+$/u.exec(value)
+  if (location) return { subject: location[1], kind: '位置' }
+  const preference = /^(.*?)(?:优先|首选|偏好|默认)(.+)$/u.exec(value)
+  if (preference) {
+    const kind = /航/u.test(preference[2]) ? '航司'
+      : /靠窗|过道/u.test(preference[2]) ? '座位' : '偏好'
+    return { subject: preference[1], kind }
+  }
+  return { subject: value, kind: '' }
+}
+
+function matches(content, query) {
+  const scope = normalize(query).replace(/^关于/u, '').replace(/(?:的)?(?:相关)?(?:记忆|记录)$/u, '')
+  if (!scope) return false
+  const { subject, kind } = topic(content)
+  const target = scope.replace(/(?:的)?(?:存放位置|位置|放置地点|偏好|习惯)$/u, '')
+  if (!target) return scope === '偏好' && isPreference({ content })
+  if (kind === '位置') return subject.includes(target) && !/偏好|习惯/u.test(scope)
+  if (/位置|地点/u.test(scope)) return false
+  return normalize(content).includes(target)
+}
+
 export class MockMemoryProvider {
   constructor({ delayMs = 0 } = {}) {
     this.delayMs = delayMs
@@ -37,10 +67,11 @@ export class MockMemoryProvider {
 
   async search(ctx, query, { limit = 5 } = {}) {
     const { items } = await this.state(ctx)
-    const words = terms(query)
+    const normalized = normalize(query)
+    const words = terms(normalized)
     return [...items.values()].map(item => {
-      const content = item.content.toLowerCase()
-      let score = content.includes(query.toLowerCase()) ? 10 : 0
+      const content = normalize(item.content)
+      let score = normalized && content.includes(normalized) ? 10 : 0
       for (const term of words) if (content.includes(term)) score++
       if (travel.test(query) && travel.test(content) && isPreference(item)) score++
       return { item, score }
@@ -59,24 +90,30 @@ export class MockMemoryProvider {
 
   remember(ctx, input) {
     return this.mutate(ctx, items => {
-      const id = randomUUID()
-      items.set(id, { timestamp: Date.now(), ...input, id })
+      const { subject, kind } = topic(input.content)
+      const existing = [...items.values()].find(item => {
+        const other = topic(item.content)
+        return subject === other.subject && kind === other.kind
+      })
+      const id = existing?.id ?? randomUUID()
+      if (!existing || normalize(existing.content) !== normalize(input.content)) {
+        items.set(id, { timestamp: Date.now(), ...input, id })
+      }
       return { ok: true, memoryIds: [id] }
     })
   }
 
-  update(ctx, id, input) {
+  forget(ctx, query) {
     return this.mutate(ctx, items => {
-      if (!items.has(id)) return { ok: false, error: 'not_found' }
-      items.set(id, { timestamp: Date.now(), ...input, id })
-      return { ok: true, memoryIds: [id] }
+      let deletedCount = 0
+      for (const [id, item] of items) {
+        if (matches(item.content, query)) {
+          items.delete(id)
+          deletedCount++
+        }
+      }
+      return deletedCount ? { ok: true, deletedCount } : { ok: false, error: 'not_found', deletedCount }
     })
-  }
-
-  delete(ctx, id) {
-    return this.mutate(ctx, items => items.delete(id)
-      ? { ok: true, memoryIds: [id] }
-      : { ok: false, error: 'not_found' })
   }
 
   ingest(ctx, messages) {

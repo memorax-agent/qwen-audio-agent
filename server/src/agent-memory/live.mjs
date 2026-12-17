@@ -85,7 +85,7 @@ export class LiveMemory {
       && (output.status === 'completed' || session.epoch === epoch)
     if (!valid()) return ignored
     const content = receipt(output)
-    if (deliver && (output.status === 'confirm_required' || output.status === 'choose')) {
+    if (deliver && output.status === 'confirm_required') {
       session.pending.delivery = { deliver, event: { delegationId: event.delegationId } }
     }
     const status = memoryStatus(output, turnId)

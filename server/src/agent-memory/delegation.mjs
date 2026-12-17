@@ -23,11 +23,11 @@ function statement(text) {
   const update = /^(?:把|将)(.+?)(?:的?记忆|的?位置)?改(?:成|为)(.+)$/u.exec(body)
   if (update && /记忆|位置|偏好|习惯|称呼/u.test(body)) {
     const [, query, value] = update
-    const content = body.includes('位置') && !value.includes(query) ? query + '在' + value.replace(/^在/u, '') : value
-    return { action: 'update', query, content }
+    const content = body.includes('位置') ? query + '在' + value.replace(/^在/u, '') : query + '为' + value
+    return { action: 'remember', content: value.includes(query) ? value : content }
   }
   const remove = /^(?:忘掉|忘记|删除|删掉)[，,：: ]*(.+)$/u.exec(body)
-  if (remove && /忘掉|忘记|记忆|位置|偏好|习惯|称呼/u.test(body)) return { action: 'delete', query: remove[1] }
+  if (remove && /忘掉|忘记|记忆|位置|偏好|习惯|称呼/u.test(body)) return { action: 'forget', query: remove[1] }
   const save = /^(?:记住|记一下|记下来|记下|记着|记录一下|保存一下|保存到记忆)[，,：: ]*(.+)$/u.exec(body)
   if (save) return { action: 'remember', content: save[1] }
   return null
@@ -38,9 +38,7 @@ function correct(previous, value) {
   const location = value.replace(/^(?:其实)?(?:是)?(?:放)?(?:在)?/u, '')
   if (!subject || !location || /[，,。]|不是|不在/u.test(location)) return clarify
   const content = location.includes('在') ? location : subject + '在' + location
-  return previous.action === 'update'
-    ? { action: 'update', query: previous.query, content }
-    : { action: 'remember', content }
+  return { action: 'remember', content }
 }
 
 export function userOperation(transcript, previous) {
@@ -66,7 +64,7 @@ export function groundedOperation(hint, transcript, pending, prior) {
   // A structured proposal may supply an exact span, never an invented
   // combination of the user's current and historical values.
   if (!external.test(transcript) && /记住|保存|记录|修改|更新|忘掉|删除/u.test(transcript)
-    && ['remember', 'update', 'delete'].includes(hint.action)
+    && ['remember', 'forget'].includes(hint.action)
     && [hint.query, hint.content].every(part => !part || transcript.includes(part))) return hint
   return clarify
 }

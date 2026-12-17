@@ -51,17 +51,15 @@ export class MemorySession {
     this.query = null
   }
 
-  invalidate(id) {
+  invalidate() {
     this.interrupt()
     this.loading?.abort()
     this.snapshot = null
-    if (!id || this.pending?.target?.id === id || this.pending?.options?.some(item => item.id === id)) {
-      this.pending = null
-    }
   }
 
   disconnect() {
     this.invalidate()
+    this.pending = null
     this.live.beginTurn()
     this.live.prior = null
   }
@@ -99,7 +97,7 @@ export class MemorySession {
       return
     }
     if (this.pending && (turnId === this.pending.turnId ? revision : !reply)) this.pending = null
-    if (this.pending?.action === 'delete' || /忘掉|忘记|删除.{0,20}记忆/u.test(transcript)) {
+    if (this.pending?.action === 'forget' || /忘掉|忘记|删除.{0,20}记忆/u.test(transcript)) {
       this.runtime.ingest?.skip(this, turnId)
       return
     }
@@ -143,23 +141,22 @@ export class MemorySession {
     this.interrupt()
     const epoch = this.epoch
     const current = () => epoch === this.epoch && !this.closed && isCurrent()
-    const controller = this.query = new AbortController()
-    const ctx = this.context(controller.signal)
-    const { action, query, content, choice } = op
+    const { action, query, content } = op
     try {
       if (action === 'search') {
         this.pending = null
-        const items = await this.runtime.search(ctx, query)
+        const controller = this.query = new AbortController()
+        const items = await this.runtime.search(this.context(controller.signal), query)
         if (!current()) return stale
         return { status: items.length ? 'found' : 'not_found', items: evidence(items) }
       }
       // A delegation can arrive before ASR. Never borrow another turn's "yes".
       if (!turnId) return clarify
-      if (['skip', 'delete'].includes(action) || this.pending?.action === 'delete') {
+      if (['skip', 'forget'].includes(action) || this.pending?.action === 'forget') {
         this.runtime.ingest?.skip(this, turnId)
       }
       // Realtime drafts come from structured tools. Only approvals need final ASR.
-      const approval = action === 'confirm' || action === 'select'
+      const approval = action === 'confirm'
       let text
       if (approval || this.getFrontend()?.capabilities?.nativeDelegation) {
         text = await this.transcripts.transcript(turnId, approval ? 5000 : 3000)
@@ -178,27 +175,10 @@ export class MemorySession {
         if (reply?.action === 'clarify') {
           return { ...this.preview(), message: '仅听到附和，尚未执行。请用户明确确认。' }
         }
-        if (action === 'select') {
-          if (reply?.choice !== choice || !draft.options?.[choice - 1]) return clarify
-          draft.target = draft.options[choice - 1]
-          delete draft.options
-          draft.turnId = turnId
-          return this.preview()
-        }
-        if (draft.options) return clarify
         if (reply?.action !== 'confirm') return this.preview()
         return this.#confirm(draft, turnId)
       }
-      this.pending = null
-      let targets = []
-      if (query) {
-        targets = await this.runtime.locate(ctx, query)
-        if (!current()) return stale
-        if (this.skippedTurnId === turnId) return skipped
-        if (!targets.length) return { status: 'not_found', message: '没有定位到目标，请补充信息。' }
-      }
-      this.pending = { action, content, query, turnId, target: targets[0], context: this.context() }
-      if (targets.length > 1) this.pending.options = targets
+      this.pending = { action, content, query, turnId, context: this.context() }
       return this.preview()
     } catch {
       return current() ? { status: 'unavailable', message: '记忆服务暂时无法确认结果。' } : stale
@@ -209,15 +189,20 @@ export class MemorySession {
     // Coalesce duplicate calls. Only a new user turn may retry an uncertain receipt.
     if (!draft.attempt || (!draft.inFlight && draft.attemptTurn !== turnId)) {
       this.onStatus({ turnId, status: 'saving', action: draft.action })
-      draft.timestamp ??= Date.now()
       draft.inFlight = true
-      draft.attempt = this.runtime.commit(draft.context, {
-        action: draft.action, id: draft.target?.id,
-        input: { content: draft.content, timestamp: draft.timestamp, source: 'user-confirmed' },
-      }).catch(() => ({ ok: false })).finally(() => { draft.inFlight = false })
+      draft.timestamp ??= Date.now()
+      const operation = draft.action === 'forget'
+        ? { action: 'forget', query: draft.query }
+        : { action: 'remember', input: { content: draft.content, timestamp: draft.timestamp, source: 'user-confirmed' } }
+      draft.attempt = this.runtime.commit(draft.context, operation)
+        .catch(() => ({ ok: false })).finally(() => { draft.inFlight = false })
     }
     draft.attemptTurn = turnId
     const result = await draft.attempt
+    if (draft.action === 'forget' && result.error === 'not_found') {
+      if (this.pending === draft) this.pending = null
+      return { status: 'not_found', message: '没有找到与该范围匹配的记忆。' }
+    }
     if (!this.closed && this.turnId === turnId) {
       this.onStatus({ turnId, status: result.ok === true ? 'completed' : 'unconfirmed',
         action: draft.action, ok: result.ok === true })
@@ -228,8 +213,7 @@ export class MemorySession {
   }
 
   preview() {
-    const { action, content, target, options } = this.pending
-    if (options) return { status: 'choose', items: evidence(options) }
-    return { status: 'confirm_required', action, content, target: target?.content }
+    const { action, content, query } = this.pending
+    return { status: 'confirm_required', action, content, query }
   }
 }

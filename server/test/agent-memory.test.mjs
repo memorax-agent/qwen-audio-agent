@@ -18,10 +18,10 @@ import { join } from 'node:path'
 const mock = (agentMemoryMockDelayMs = 0) => createAgentMemoryProvider({ agentMemoryProvider: 'mock', agentMemoryMockDelayMs })
 const ctx = { userId: 'owner', sessionId: 'A', requestId: 'req' }
 
-function open(runtime, sessionId = 'A', frontend = {}) {
+function open(runtime, sessionId = 'A', frontend = {}, ownerId = ctx.userId) {
   const turns = new RealtimeTurnState()
   const transcripts = new TurnTranscripts()
-  const session = runtime.createSession({ ownerId: ctx.userId, sessionId, turns, transcripts, getFrontend: () => frontend })
+  const session = runtime.createSession({ ownerId, sessionId, turns, transcripts, getFrontend: () => frontend })
   let n = 0
   const input = (transcript, op) => {
     const turn = turns.beginManual('turn' + ++n).context
@@ -77,15 +77,15 @@ test('draft correction, confirmation, cross-session search, scoped updates and s
   assert.deepEqual(read.items.map(i => i.content), ['门卡在书房蓝盒子'])
   assert.equal(read.items[0].source, 'user-confirmed')
   assert.ok(read.items[0].time)
-  const [item] = await provider.search(ctx, '门卡')
   const other = { ...ctx, userId: 'other' }
   assert.deepEqual(await provider.search(other, '门卡'), [])
-  assert.equal((await provider.delete(other, item.id)).ok, false)
-  await b.input('改位置', { action: 'update', query: '门卡', content: '门卡在背包' })
+  assert.equal((await provider.forget(other, '门卡')).error, 'not_found')
+  await b.input('改位置', draft('门卡在背包'))
   assert.equal((await b.input('确认修改', confirm)).status, 'completed')
   assert.equal(b.session.snapshot, null)
+  assert.deepEqual((await provider.search(ctx, '门卡')).map(m => m.content), ['门卡在背包'])
   const pending = b.input('门卡呢', search)
-  await b.input('忘掉门卡', { action: 'delete', query: '门卡' })
+  await b.input('忘掉门卡', { action: 'forget', query: '门卡' })
   assert.equal((await pending).status, 'cancelled')
   assert.equal((await b.input('确认删除', confirm)).status, 'completed')
   assert.deepEqual(await provider.search(ctx, '门卡'), [])
@@ -93,26 +93,52 @@ test('draft correction, confirmation, cross-session search, scoped updates and s
   await runtime.close()
 })
 
-test('multiple matches require an actual selection and independent confirmation; topic switch expires selection', async () => {
+test('Mock deduplicates, replaces preferences and forgets all scoped records across the search limit', async () => {
   const provider = mock()
-  for (const content of ['小区门卡在书房', '公司门卡在玄关']) {
-    const req = { ...ctx, requestId: content }
-    await provider.remember(req, { content })
-    await provider.remember(req, { content })
+  const save = (content, requestId = content) => provider.remember({ ...ctx, requestId }, { content })
+  const first = await save('出差优先东航')
+  assert.deepEqual(await save('出差优先东航', 'again'), first)
+  assert.deepEqual(await save('出差优先国航'), first)
+  await save('出差优先靠窗')
+  assert.deepEqual((await provider.loadContext(ctx)).map(m => m.content), ['出差优先国航', '出差优先靠窗'])
+  for (let i = 0; i < 7; i++) await save('第' + i + '张门卡在抽屉')
+  await save('钥匙在抽屉')
+  await save('门卡是蓝色的')
+  const other = { ...ctx, userId: 'other' }
+  await provider.remember(other, { content: '门卡在抽屉' })
+  const remove = { ...ctx, requestId: 'forget' }
+  const result = await provider.forget(remove, '门卡的位置')
+  assert.deepEqual(result, { ok: true, deletedCount: 7 })
+  assert.deepEqual(await provider.forget(remove, '门卡的位置'), result)
+  assert.deepEqual((await provider.search(ctx, '门卡')).map(m => m.content), ['门卡是蓝色的'])
+  assert.equal((await provider.search(ctx, '钥匙')).length, 1)
+  assert.equal((await provider.search(other, '门卡')).length, 1)
+})
+
+test('a minimal provider needs no ingest or ID operations and forget never looks up candidates', async t => {
+  const calls = []
+  const provider = {
+    loadContext: async () => [], search: async () => assert.fail('unexpected search'),
+    remember: async () => ({ ok: true }),
+    forget: async (context, query) => {
+      calls.push([context.userId, query])
+      return { ok: true, deletedCount: 2 }
+    },
   }
-  const { input } = open(new MemoryRuntime({ provider }))
-  const remove = { action: 'delete', query: '门卡' }
-  const targets = await input('删除门卡', remove)
-  assert.equal(targets.items.length, 2)
-  assert.equal((await input('确认删除', { action: 'confirm' })).status, 'clarify')
-  const selected = await input('第二条', { action: 'select', choice: 2 })
-  assert.equal(selected.target, targets.items[1].content)
+  assert.throws(() => new MemoryRuntime({ provider, autoIngest: true }), /ingest/)
+  assert.throws(() => new MemoryRuntime({ provider: { ...provider, forget: null } }), /forget/)
+  const runtime = new MemoryRuntime({ provider })
+  t.after(() => runtime.close())
+  const { input } = open(runtime)
+  const remove = { action: 'forget', query: '门卡位置' }
+  assert.equal((await input('忘掉门卡位置', remove)).query, remove.query)
   input('天气怎么样')
   assert.equal((await input('确认删除', { action: 'confirm' })).status, 'clarify')
-  await input('删除门卡', remove)
-  await input('第二条', { action: 'select', choice: 2 })
-  await input('确认删除', { action: 'confirm' })
-  assert.deepEqual((await provider.search(ctx, '门卡')).map(m => m.content), [targets.items[0].content])
+  await input('忘掉门卡位置', remove)
+  assert.equal((await input('恩恩', { action: 'confirm' })).status, 'confirm_required')
+  assert.deepEqual(calls, [])
+  assert.equal((await input('确认删除', { action: 'confirm' })).status, 'completed')
+  assert.deepEqual(calls, [['owner', '门卡位置']])
 })
 
 test('task recall keeps objective, queues updates during lookup, never enriches updates or scheduled work', async () => {
@@ -195,7 +221,8 @@ test('Memorax HTTP contract handles nested search, owner binding, accepted polli
     { success: true, data: { task_id: 't', status: 'accepted' } },
     null, { status: 'processing' }, { status: 'success', memory: { results: [{ fact_ids: ['f'] }] } },
     { success: true, data: { status: 'partial' } },
-    { success: true, data: { status: 'completed' } },
+    { success: true, data: { status: 'completed', deleted_count: 2 } },
+    { success: true, data: { status: 'completed', deleted_count: 0 } },
     { success: true, data: { status: 'completed', data: [{ user_id: 'other', memory: 'private' }] } },
   ]
   const provider = new MemoraxProvider({
@@ -210,41 +237,57 @@ test('Memorax HTTP contract handles nested search, owner binding, accepted polli
   const [item] = await provider.search(ctx, '门卡', { limit: 1 })
   assert.equal(item.timestamp, 123)
   assert.equal(calls[0].body.top_k, 1)
-  assert.deepEqual(await provider.remember(ctx, { content: '门卡在书房' }), { ok: true, memoryIds: ['fact:f'] })
+  assert.deepEqual(await provider.remember(ctx, { content: '门卡在书房' }), { ok: true, memoryIds: ['f'] })
+  assert.equal(item.id, 'f')
   assert.equal(calls[1].body.mode, 'pre_summarized')
+  assert.equal(calls[1].body.add_only, false)
+  assert.equal(calls[1].body.user_id, ctx.userId)
   assert.match(calls[2].url, /memories\/status\/t$/)
-  assert.equal((await provider.update(ctx, item.id, { content: '门卡在背包' })).ok, false)
-  assert.equal((await provider.delete(ctx, item.id)).ok, true)
+  assert.equal((await provider.forget(ctx, '门卡位置')).ok, false)
+  assert.deepEqual(await provider.forget(ctx, '门卡位置'), { ok: true, deletedCount: 2 })
+  assert.deepEqual(await provider.forget(ctx, '门卡位置'), { ok: false, deletedCount: 0, error: 'not_found' })
   assert.equal(calls[2].url, calls[3].url)
   assert.equal(calls.filter(c => c.url.endsWith('/add')).length, 1)
-  assert.deepEqual(calls[6].body, { user_id: 'owner', fact_id: 'f' })
+  assert.equal(calls[6].url, 'https://example.invalid/v1/memories/forget')
+  assert.equal(calls[6].method, 'POST')
+  assert.deepEqual(calls[6].body, { user_id: 'owner', query: '门卡位置' })
   assert.ok(calls.every(c => c.headers['X-Request-ID'] === ctx.requestId))
   await assert.rejects(provider.search(ctx, '门卡'), /owner mismatch/)
   await assert.rejects(provider.search(ctx, '门卡'), /offline/)
 })
 
-test('invalidation drops stale task reads even if a provider ignores cancellation', async () => {
-  const provider = mock()
-  const runtime = new MemoryRuntime({ provider })
-  const session = open(runtime).session
-  const owner = { ownerId: ctx.userId, sessionId: ctx.sessionId }
-  const work = { objective: '安排出差' }
-  const { memoryIds: [id] } = await provider.remember(ctx, { content: '出差优先东航' })
-  await provider.remember({ ...ctx, requestId: '2' }, { content: '门卡放在玄关' })
-  await session.initialize()
-  assert.equal(session.snapshot.length, 1)
-  assert.doesNotMatch(await runtime.prepareWorkContext(work, owner), /门卡/)
-  const late = Promise.withResolvers()
-  provider.search = () => late.promise
-  const recalled = runtime.prepareWorkContext(work, owner)
-  const old = session.snapshot
-  await runtime.commit({ ...ctx, requestId: '3' }, { action: 'delete', id })
-  late.resolve(old)
-  assert.equal(await recalled, '')
-  assert.equal(session.snapshot, null)
-  await session.initialize()
-  assert.deepEqual(session.snapshot, [])
-  await runtime.close()
+test('both mutations invalidate same-owner snapshots and late foreground and task reads', async t => {
+  for (const action of ['remember', 'forget']) {
+    const provider = mock()
+    const runtime = new MemoryRuntime({ provider })
+    t.after(() => runtime.close())
+    const reader = open(runtime)
+    const writer = open(runtime, 'B')
+    const other = open(runtime, 'C', {}, 'other').session
+    await provider.remember(ctx, { content: '出差优先东航' })
+    await provider.remember({ ...ctx, requestId: '2' }, { content: '门卡放在玄关' })
+    await Promise.all([reader.session.initialize(), writer.session.initialize(), other.initialize()])
+    const old = reader.session.snapshot
+    assert.equal(old.length, 1)
+    const owner = { ownerId: ctx.userId, sessionId: ctx.sessionId }
+    const work = { objective: '安排出差' }
+    assert.doesNotMatch(await runtime.prepareWorkContext(work, owner), /门卡/)
+    const late = Promise.withResolvers()
+    provider.search = () => late.promise
+    const recalled = runtime.prepareWorkContext(work, owner)
+    const foreground = reader.input('出差呢', { action: 'search', query: '出差' })
+    const draft = action === 'forget' ? { action, query: '出差偏好' } : { action, content: '出差优先国航' }
+    await writer.input('调整出差偏好', draft)
+    assert.equal((await writer.input('确认', { action: 'confirm' })).status, 'completed')
+    late.resolve(old)
+    assert.equal(await recalled, '')
+    assert.equal((await foreground).status, 'cancelled')
+    assert.equal(reader.session.snapshot, null)
+    assert.equal(writer.session.snapshot, null)
+    assert.deepEqual(other.snapshot, [])
+    await reader.session.initialize()
+    assert.deepEqual(reader.session.snapshot.map(m => m.content), action === 'forget' ? [] : ['出差优先国航'])
+  }
 })
 
 test('Live memory lookup with both delegation formats and all four mock delays', async () => {
@@ -276,12 +319,9 @@ test('Memorax never retries an ownership rejection without user_id', async () =>
       return Response.json({ detail: 'extra_forbidden' }, { status: 422 })
     },
   })
-  assert.equal((await provider.update(ctx, 'fact:a', { content: 'replacement' })).ok, false)
-  assert.equal((await provider.delete(ctx, 'summary:b')).ok, false)
-  assert.deepEqual(sent, [
-    { fact_id: 'a', user_id: ctx.userId, content: 'replacement' },
-    { summary_id: 'b', user_id: ctx.userId },
-  ])
+  assert.equal((await provider.forget(ctx, '门卡')).ok, false)
+  assert.equal((await provider.forget({ ...ctx, userId: '' }, '门卡')).ok, false)
+  assert.deepEqual(sent, [{ user_id: ctx.userId, query: '门卡' }])
 })
 
 test('natural confirmation is shared by the tool and Live transcript path and stays action-specific', async () => {
@@ -309,14 +349,13 @@ test('natural confirmation is shared by the tool and Live transcript path and st
     assert.equal(session.pending, null)
   }
   for (const phrase of ['好，删掉吧', '行，删掉吧']) {
-    await input('忘掉门卡', { action: 'delete', query: '门卡' })
-    assert.equal((await input('好的', confirm)).status, 'clarify')
-    await live('第一条')
+    await input('记住门卡在书房', draft)
+    await input('确认保存', confirm)
+    assert.match(await live('忘掉门卡位置'), /请确认.*门卡位置/u)
     assert.match(await live(phrase), /已删除/u)
   }
-  await input('把门卡位置改成玄关', { action: 'update', query: '门卡', content: '门卡在玄关' })
-  await live('第一条')
-  assert.match(await live('没错，帮我修改吧'), /已修改/u)
+  assert.match(await live('把门卡位置改成玄关'), /请确认.*门卡在玄关/u)
+  assert.match(await live('没错，帮我修改吧'), /已保存/u)
   await runtime.close()
 })
 
@@ -335,13 +374,13 @@ test('opening and task context preserve provider-selected results without prefer
   await runtime.close()
 })
 
-test('lost receipt retries retain request identity, timestamp and target for all three operations', async () => {
-  for (const action of ['remember', 'update', 'delete']) {
+test('lost receipt retries retain request identity, timestamp and semantic scope for both operations', async () => {
+  for (const action of ['remember', 'forget']) {
     const provider = mock()
     const runtime = new MemoryRuntime({ provider })
     const { session, input } = open(runtime)
     const args = action === 'remember' ? {} : { query: '门卡' }
-    if (action !== 'delete') args.content = '门卡在书房'
+    if (action !== 'forget') args.content = '门卡在书房'
     if (action !== 'remember') await provider.remember(ctx, { content: '门卡在玄关' })
     const write = provider[action].bind(provider)
     const attempts = []
@@ -366,7 +405,7 @@ test('lost receipt retries retain request identity, timestamp and target for all
     assert.deepEqual(attempts[0], attempts[1])
     assert.deepEqual(attempts[1], attempts[2])
     assert.deepEqual((await provider.search(ctx, '门卡')).map(m => m.content),
-      action === 'delete' ? [] : ['门卡在书房'])
+      action === 'forget' ? [] : ['门卡在书房'])
     await runtime.close()
   }
 })
@@ -410,13 +449,13 @@ test('Memorax logs only sanitized endpoint and status for HTTP, service and netw
   const memory = { content: 'secret' }
   for (const result of [
     await provider.remember(ctx, memory),
-    await provider.update(ctx, 'fact:secret', memory),
-    await provider.delete(ctx, 'summary:secret'),
+    await provider.forget(ctx, 'secret'),
+    await provider.forget(ctx, 'secret'),
     await provider.remember(ctx, memory),
     await provider.remember(ctx, memory),
   ]) assert.equal(result.ok, false)
   assert.deepEqual(warnings, [
-    ['add', 401], ['update', 422], ['delete', 500], ['add', 'partial'], ['add', 'network_error'],
+    ['add', 401], ['forget', 422], ['forget', 500], ['add', 'partial'], ['add', 'network_error'],
   ].map(([path, status]) => ['agent_memory.memorax_write_failed', { path, status }]))
 })
 
@@ -520,42 +559,43 @@ test('Realtime accepts contextual drafts before ASR and waits for explicit conse
   assert.deepEqual(read.items.map(m => m.content), ['出差优先南航'])
   assert.equal(cards.at(-1).detail, revised.content)
   const change = finish(begin('change'), '以后换第三个吧。')
-  const update = await tool(change, { action: 'update', query: '出差', content: '出差优先国航' })
-  assert.equal(update.target, revised.content)
+  const update = await tool(change, { action: 'remember', content: '出差优先国航' })
+  assert.equal(update.status, 'confirm_required')
   assert.equal(update.content, '出差优先国航')
   assert.equal((await tool(finish(begin('ok'), '确认修改'), confirm)).status, 'completed')
+  assert.deepEqual((await provider.search(ctx, '出差')).map(m => m.content), [update.content])
   const forget = begin('forget')
-  const remove = await tool(forget, { action: 'delete', query: '出差' })
-  assert.equal(remove.target, update.content)
+  const remove = await tool(forget, { action: 'forget', query: '出差偏好' })
+  assert.equal(remove.query, '出差偏好')
+  assert.match(cards.at(-1).detail, /删除.*出差偏好.*全部/u)
   finish(forget, '忘掉刚才那条。')
   assert.equal((await tool(finish(begin('delete'), '好，删掉吧。'), confirm)).status, 'completed')
   assert.equal((await tool(finish(begin('check'), '出差首选哪家？'), search)).status, 'not_found')
-  assert.deepEqual(cards.filter(e => e.status === 'saving').map(e => e.action), ['remember', 'update', 'delete'])
-  assert.deepEqual(cards.filter(e => e.ok === true).map(e => e.action), ['remember', 'update', 'delete'])
+  assert.deepEqual(cards.filter(e => e.status === 'saving').map(e => e.action), ['remember', 'remember', 'forget'])
+  assert.deepEqual(cards.filter(e => e.ok === true).map(e => e.action), ['remember', 'remember', 'forget'])
   assert.equal(cards.at(-1).status, 'not_found')
 })
 
-test('Realtime requires a matching final selection and a separate confirmation turn', async t => {
-  const provider = mock()
-  for (const content of ['忌口花生', '忌口腰果']) await provider.remember({ ...ctx, requestId: content }, { content })
-  const runtime = new MemoryRuntime({ provider })
+test('Realtime exposes only semantic tools and reports a forget miss without claiming success', async t => {
+  const runtime = new MemoryRuntime({ provider: mock() })
   t.after(() => runtime.close())
-  const { session, turns, input, transcripts } = open(runtime)
+  const { session, input } = open(runtime)
+  const cards = []
+  session.onStatus = event => cards.push(event)
+  const { properties } = session.toolSource.tools()[0].definition.function.parameters
+  assert.deepEqual(properties.action.enum, ['search', 'remember', 'forget', 'confirm', 'cancel', 'skip'])
+  assert.deepEqual(Object.keys(properties), ['action', 'query', 'content'])
   const tool = (turn, args) => session.toolSource.execute('agent_memory', args, turn)
-  const targets = await tool(input('忘掉我的忌口'), { action: 'delete', query: '忌口' })
-  const select = { action: 'select', choice: 2 }
-  assert.equal((await tool(input('第一条'), select)).status, 'clarify')
-  const turn = turns.beginManual('choice').context
-  session.beginTurn(turn.turnId)
-  const waits = t.mock.method(transcripts, 'transcript')
-  const selection = tool(turn, select)
-  assert.deepEqual(waits.mock.calls[0].arguments, ['choice', 5000])
-  transcripts.record(turn.turnId, '第二条')
-  session.input({ ...turn, transcript: '第二条' })
-  assert.equal((await selection).target, targets.items[1].content)
-  assert.equal((await tool(turn, { action: 'confirm' })).status, 'clarify')
-  assert.equal((await tool(input('嗯嗯'), { action: 'confirm' })).status, 'confirm_required')
-  assert.equal((await provider.search(ctx, '忌口')).length, 2)
+  for (const action of ['update', 'delete', 'select']) {
+    assert.equal((await tool(input('这条'), { action, query: '门卡' })).status, 'clarify')
+  }
+  const forget = input('忘掉门卡')
+  await tool(forget, { action: 'forget', query: '门卡' })
+  assert.equal((await tool(forget, { action: 'confirm' })).status, 'clarify')
+  assert.equal((await tool(input('确认删除'), { action: 'confirm' })).status, 'not_found')
+  assert.equal(session.pending, null)
+  assert.equal(cards.at(-1).status, 'not_found')
+  assert.equal(cards.some(e => e.ok === true), false)
 })
 
 test('Realtime rejects malformed drafts and ignores interrupted and failed writes', async () => {
@@ -580,7 +620,7 @@ test('Realtime rejects malformed drafts and ignores interrupted and failed write
   assert.equal(session.pending, null)
   const correction = input('其实是后面那个。')
   const content = '我对腰果过敏'
-  assert.equal((await tool(correction, { action: 'update', content })).status, 'clarify')
+  assert.equal((await tool(correction, { action: 'remember', query: '过敏', content })).status, 'clarify')
   assert.equal(session.pending, null)
   const draft = await tool(correction, { action: 'remember', content })
   assert.equal(draft.content, content)

@@ -1,11 +1,5 @@
 import { MemoraxClient } from './client.mjs'
 
-function target(id) {
-  const match = /^(fact|summary):([^:]+)$/.exec(id)
-  if (!match) throw new Error('Invalid memory ID')
-  return { [match[1] + '_id']: match[2] }
-}
-
 function memory(hit, userId) {
   if (hit.user_id !== userId) throw new Error('Memory owner mismatch')
   const summary = hit.object_type === 'summary'
@@ -13,7 +7,7 @@ function memory(hit, userId) {
   if (!id || !hit.memory) throw new Error('Invalid memory hit')
   const { metadata = {} } = hit
   return {
-    id: (summary ? 'summary:' : 'fact:') + id,
+    id,
     content: hit.memory, metadata,
     source: metadata.source || 'memorax',
     timestamp: metadata.timestamp ?? Date.parse(hit.created_at),
@@ -40,16 +34,23 @@ export class MemoraxProvider {
   }
 
   async write(ctx, path, body) {
+    if (!ctx.userId?.trim()) return { ok: false, error: 'missing_user_id' }
     try {
-      // Never retry a mutation without the owner, even on older servers (422).
       const result = await this.client.write(ctx, path, { ...body, user_id: ctx.userId })
-      if (!['success', 'completed'].includes(result.status)) {
+      const completed = ['success', 'completed'].includes(result.status)
+      if (path === 'forget' && (result.status === 'not_found' || (completed && result.deleted_count === 0))) {
+        return { ok: false, error: 'not_found', deletedCount: 0 }
+      }
+      if (!completed) {
         const status = ['partial', 'failed', 'cancelled'].includes(result.status) ? result.status : 'unknown'
         this.logger?.warn('agent_memory.memorax_write_failed', { path, status })
         return { ok: false, error: status }
       }
+      if (path === 'forget') {
+        return { ok: true, ...(result.deleted_count != null ? { deletedCount: result.deleted_count } : {}) }
+      }
       const ids = (result.memory?.results || []).flatMap(group => group.fact_ids || [])
-      return { ok: true, ...(ids.length ? { memoryIds: ids.map(id => 'fact:' + id) } : {}) }
+      return { ok: true, ...(ids.length ? { memoryIds: ids } : {}) }
     } catch (error) {
       // Only fixed endpoint names and status codes. Server messages can echo input.
       const status = Number.isInteger(error?.status) ? error.status
@@ -62,17 +63,13 @@ export class MemoraxProvider {
 
   remember(ctx, { content, source, timestamp = Date.now(), metadata }) {
     return this.write(ctx, 'add', {
-      session_id: ctx.sessionId, content_type: 'dialogue', mode: 'pre_summarized', async_mode: true,
+      session_id: ctx.sessionId, content_type: 'dialogue', mode: 'pre_summarized', add_only: false, async_mode: true,
       messages: [{ role: 'user', content, timestamp }], metadata: { ...metadata, source, timestamp },
     })
   }
 
-  update(ctx, id, input) {
-    return this.write(ctx, 'update', { ...target(id), content: input.content })
-  }
-
-  delete(ctx, id) {
-    return this.write(ctx, 'delete', target(id))
+  forget(ctx, query) {
+    return this.write(ctx, 'forget', { query })
   }
 
   ingest(ctx, messages) {
