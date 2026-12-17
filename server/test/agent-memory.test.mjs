@@ -298,7 +298,7 @@ test('natural confirmation is shared by the tool and Live transcript path and st
     await input('记住门卡在书房', draft)
     assert.match(await live(phrase), /已保存/u, phrase)
   }
-  for (const phrase of ['嗯', '嗯嗯', '哦']) {
+  for (const phrase of ['嗯', '嗯嗯', '恩恩', '恩，恩。', '哦']) {
     await input('记住门卡在书房', draft)
     assert.equal((await input(phrase, confirm)).status, 'confirm_required')
     assert.equal((await input('是的', confirm)).status, 'completed')
@@ -477,7 +477,7 @@ test('Live rules skip classification for clear tasks and deduplicate equivalent 
   await runtime.close()
 })
 
-test('Realtime grounds an incomplete update in final ASR and commits only the corrected draft', async t => {
+test('Realtime accepts contextual drafts before ASR and waits for explicit consent before writing', async t => {
   const provider = mock()
   const runtime = new MemoryRuntime({ provider })
   t.after(() => runtime.close())
@@ -495,35 +495,70 @@ test('Realtime grounds an incomplete update in final ASR and commits only the co
     session.input({ ...turn, transcript })
     return turn
   }
-  const first = finish(begin('first'), '帮我记一下，我的门禁卡放在玄关处。')
-  await tool(first, { action: 'remember', content: '用户的门禁卡在玄关' })
-  const correction = begin('correction')
-  const pending = tool(correction, { action: 'update', content: '门禁卡在玄关处的蓝色盒子里' })
-  assert.equal(cards.length, 1)
-  finish(correction, '哦，不对，是在那个蓝色盒子里。')
-  const draft = await pending
-  assert.equal(draft.content, '我的门禁卡在那个蓝色盒子里')
-  assert.equal(draft.action, 'remember')
-  assert.doesNotMatch(cards.at(-1).detail, /玄关/u)
+  const waits = t.mock.method(transcripts, 'transcript')
+  const first = begin('first')
+  const draft = await tool(first, { action: 'remember', content: '出差优先东航' })
+  assert.equal(draft.content, '出差优先东航')
+  assert.equal(waits.mock.callCount(), 0)
+  finish(first, '以后优先第一个。')
   const confirm = { action: 'confirm' }
+  assert.equal((await tool(first, confirm)).status, 'clarify')
+  const correction = finish(begin('correction'), '还是第二个吧。')
+  const revised = await tool(correction, { action: 'remember', content: '出差优先南航' })
+  assert.equal(revised.status, 'confirm_required')
+  assert.equal(cards.at(-1).detail, '保存「出差优先南航」')
   assert.equal((await tool(finish(begin('ack'), '恩恩。'), confirm)).status, 'confirm_required')
+  const yes = begin('yes')
+  const saving = tool(yes, confirm)
+  assert.deepEqual(waits.mock.calls.at(-1).arguments, ['yes', 5000])
   assert.equal(provider.users.size, 0)
-  const yes = finish(begin('yes'), '对的，记住吧。')
-  assert.equal((await tool(yes, confirm)).status, 'completed')
+  finish(yes, '对的，记住吧。')
+  assert.equal((await saving).status, 'completed')
   assert.equal((await tool(yes, confirm)).status, 'clarify')
-  const search = { action: 'search', query: '门禁卡' }
-  const read = await tool(finish(begin('search'), '门禁卡呢？'), search)
-  assert.deepEqual(read.items.map(m => m.content), [draft.content])
-  assert.equal(cards.at(-1).detail, draft.content)
-  await tool(finish(begin('forget'), '忘掉门禁卡的位置。'), { action: 'delete', query: '门禁卡' })
-  await tool(finish(begin('delete'), '好，删掉吧。'), confirm)
-  assert.equal((await tool(finish(begin('check'), '门禁卡呢？'), search)).status, 'not_found')
-  assert.deepEqual(cards.filter(e => e.status === 'saving').map(e => e.action), ['remember', 'delete'])
-  assert.deepEqual(cards.filter(e => e.ok === true).map(e => e.action), ['remember', 'delete'])
+  const search = { action: 'search', query: '出差' }
+  const read = await tool(finish(begin('search'), '出差首选哪家？'), search)
+  assert.deepEqual(read.items.map(m => m.content), ['出差优先南航'])
+  assert.equal(cards.at(-1).detail, revised.content)
+  const change = finish(begin('change'), '以后换第三个吧。')
+  const update = await tool(change, { action: 'update', query: '出差', content: '出差优先国航' })
+  assert.equal(update.target, revised.content)
+  assert.equal(update.content, '出差优先国航')
+  assert.equal((await tool(finish(begin('ok'), '确认修改'), confirm)).status, 'completed')
+  const forget = begin('forget')
+  const remove = await tool(forget, { action: 'delete', query: '出差' })
+  assert.equal(remove.target, update.content)
+  finish(forget, '忘掉刚才那条。')
+  assert.equal((await tool(finish(begin('delete'), '好，删掉吧。'), confirm)).status, 'completed')
+  assert.equal((await tool(finish(begin('check'), '出差首选哪家？'), search)).status, 'not_found')
+  assert.deepEqual(cards.filter(e => e.status === 'saving').map(e => e.action), ['remember', 'update', 'delete'])
+  assert.deepEqual(cards.filter(e => e.ok === true).map(e => e.action), ['remember', 'update', 'delete'])
   assert.equal(cards.at(-1).status, 'not_found')
 })
 
-test('Realtime keeps only the subject across a split correction and ignores interrupted and failed writes', async () => {
+test('Realtime requires a matching final selection and a separate confirmation turn', async t => {
+  const provider = mock()
+  for (const content of ['忌口花生', '忌口腰果']) await provider.remember({ ...ctx, requestId: content }, { content })
+  const runtime = new MemoryRuntime({ provider })
+  t.after(() => runtime.close())
+  const { session, turns, input, transcripts } = open(runtime)
+  const tool = (turn, args) => session.toolSource.execute('agent_memory', args, turn)
+  const targets = await tool(input('忘掉我的忌口'), { action: 'delete', query: '忌口' })
+  const select = { action: 'select', choice: 2 }
+  assert.equal((await tool(input('第一条'), select)).status, 'clarify')
+  const turn = turns.beginManual('choice').context
+  session.beginTurn(turn.turnId)
+  const waits = t.mock.method(transcripts, 'transcript')
+  const selection = tool(turn, select)
+  assert.deepEqual(waits.mock.calls[0].arguments, ['choice', 5000])
+  transcripts.record(turn.turnId, '第二条')
+  session.input({ ...turn, transcript: '第二条' })
+  assert.equal((await selection).target, targets.items[1].content)
+  assert.equal((await tool(turn, { action: 'confirm' })).status, 'clarify')
+  assert.equal((await tool(input('嗯嗯'), { action: 'confirm' })).status, 'confirm_required')
+  assert.equal((await provider.search(ctx, '忌口')).length, 2)
+})
+
+test('Realtime rejects malformed drafts and ignores interrupted and failed writes', async () => {
   const provider = mock()
   provider.remember = async () => ({ ok: false, error: 'unconfirmed' })
   const runtime = new MemoryRuntime({ provider })
@@ -531,11 +566,24 @@ test('Realtime keeps only the subject across a split correction and ignores inte
   const cards = []
   session.onStatus = event => cards.push(event)
   const tool = (turn, op) => session.toolSource.execute('agent_memory', op, turn)
-  await tool(input('帮我记住门卡放在玄关。'), { action: 'remember', content: '门卡放在玄关' })
+  const allergy = { action: 'remember', content: '我对花生过敏' }
+  assert.equal((await tool(input('这条别保存'), allergy)).status, 'skipped')
+  const early = turns.beginManual('early').context
+  session.beginTurn(early.turnId)
+  await tool(early, allergy)
+  session.transcripts.record(early.turnId, '这条别保存')
+  session.input({ ...early, transcript: '这条别保存' })
+  assert.equal(cards.at(-1).status, 'skipped')
+  assert.equal((await tool(input('对'), { action: 'confirm' })).status, 'clarify')
+  await tool(input('我对前一种过敏'), allergy)
   input('等等，说错了。')
   assert.equal(session.pending, null)
-  const draft = await tool(input('卡在书房蓝盒子里。'), { action: 'update', content: '玄关的蓝盒子' })
-  assert.equal(draft.content, '门卡在书房蓝盒子里')
+  const correction = input('其实是后面那个。')
+  const content = '我对腰果过敏'
+  assert.equal((await tool(correction, { action: 'update', content })).status, 'clarify')
+  assert.equal(session.pending, null)
+  const draft = await tool(correction, { action: 'remember', content })
+  assert.equal(draft.content, content)
   const result = await tool(input('确认保存'), { action: 'confirm' })
   assert.equal(result.status, 'unconfirmed')
   assert.equal(cards.at(-1).ok, false)

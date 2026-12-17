@@ -1,7 +1,7 @@
 // Match the entire reply. A positive prefix followed by a correction or a
 // different action must never approve the previous draft.
 const affirmative = /^(?:对的?|是的?|好[的啊呀]?|可以|行啊?|没错|没问题|确认|确定|confirm|yes|ok(?:ay)?)$/iu
-const prefix = /^(?:对的?|是的?|好[的啊呀]?|可以|行啊?|没错|没问题|嗯+|哦+)[，,、\s]*/u
+const prefix = /^(?:对的?|是的?|好[的啊呀]?|可以|行啊?|没错|没问题|[嗯恩哦噢]+)[，,、\s]*/u
 const actionWords = {
   remember: /^(?:(?:记住|记一下|记下来|记上|保存|存下来|添加|save it|confirm save)吧?|记吧)$/iu,
   update: /^(?:修改|更新|改掉|改一下|改成这样|改|confirm update)吧?$/iu,
@@ -12,7 +12,7 @@ const request = /^(?:请帮我|请|确认|确定|帮我|给我)[，,\s]*/u
 export function draftReply(draft, transcript) {
   if (!draft) return null
   const text = transcript.trim().replace(/[，,。.!！、\s]+$/u, '')
-  if (/^(?:嗯+|哦+|噢+)$/u.test(text)) return { action: 'clarify' }
+  if (/^(?:[嗯恩哦噢][，,、\s]*)+$/u.test(text)) return { action: 'clarify' }
   if (affirmative.test(text)) return { action: 'confirm' }
   const rest = text.replace(prefix, '')
   const choice = draft.options && /^(?:选|选择|就)?第?([1-5一二三四五])(?:个|条)?$/u.exec(rest)?.[1]

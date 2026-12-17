@@ -34,7 +34,7 @@ function statement(text) {
 }
 
 function correct(previous, value) {
-  const subject = previous?.subject || /^([^，,。]{1,24}?)(?:放在了?|在)(?:.+)$/u.exec(previous?.content || '')?.[1]
+  const subject = /^([^，,。]{1,24}?)(?:放在了?|在)(?:.+)$/u.exec(previous?.content || '')?.[1]
   const location = value.replace(/^(?:其实)?(?:是)?(?:放)?(?:在)?/u, '')
   if (!subject || !location || /[，,。]|不是|不在/u.test(location)) return clarify
   const content = location.includes('在') ? location : subject + '在' + location

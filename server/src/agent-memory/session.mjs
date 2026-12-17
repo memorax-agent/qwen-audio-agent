@@ -1,18 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { draftReply } from './confirmation.mjs'
 import { evidence, memoryContext } from './context.mjs'
-import { realtimeInput, realtimeOperation, needsConfirmation } from './realtime.mjs'
 import { memoryStatus } from './feedback.mjs'
 import { LiveMemory } from './live.mjs'
 import { memoryToolSource, validOperation } from './tools.mjs'
 
 const clarify = { status: 'clarify', message: '请重新说明要操作的记忆和内容。' }
 const stale = { status: 'cancelled' }
+const skipped = { status: 'skipped', message: '本次不保存。' }
 const skip = /别记|不要记|别保存|不要保存|不留存|do not (?:save|remember)/iu
 
 export class MemorySession {
   constructor(runtime, { ownerId, sessionId, turns, transcripts, getFrontend, onStatus = () => {} }) {
-    this.realtime = {}
     this.onStatus = onStatus
     this.live = new LiveMemory(this)
     Object.assign(this, { runtime, ownerId, sessionId, turns, transcripts, getFrontend })
@@ -65,7 +64,6 @@ export class MemorySession {
     this.invalidate()
     this.live.beginTurn()
     this.live.prior = null
-    this.realtime = {}
   }
 
   close() {
@@ -79,29 +77,32 @@ export class MemorySession {
   beginTurn(turnId) {
     this.interrupt()
     this.live.beginTurn()
-    this.realtime = { prior: this.realtime.statement }
     this.turnId = turnId
+    this.skippedTurnId = null
   }
 
   input({ turnId, turnGeneration, transcript, revision }) {
     if (this.closed || turnGeneration !== this.turns.turnGeneration) return
     if (revision || this.turnId !== turnId) this.beginTurn(turnId)
-    let reply
+    const reply = draftReply(this.pending, transcript)
     if (this.getFrontend()?.capabilities?.nativeDelegation) {
-      reply = draftReply(this.pending, transcript)
       this.live.input({ turnId, turnGeneration, transcript }, reply)
-    } else {
-      this.realtime = realtimeInput(transcript, this.pending, this.realtime.prior)
-      reply = this.realtime.reply
     }
-    if (this.pending?.action === 'delete' && reply) {
-      this.runtime.ingest?.skip(this, turnId)
-    } else if (skip.test(transcript) || /忘掉|忘记|删除.{0,20}记忆/u.test(transcript)) {
+    if (skip.test(transcript)) {
+      this.skippedTurnId = turnId
+      if (this.pending?.turnId === turnId) {
+        this.interrupt()
+        this.onStatus(memoryStatus(skipped, turnId))
+      }
       this.pending = null
       this.runtime.ingest?.skip(this, turnId)
       return
     }
     if (this.pending && (turnId === this.pending.turnId ? revision : !reply)) this.pending = null
+    if (this.pending?.action === 'delete' || /忘掉|忘记|删除.{0,20}记忆/u.test(transcript)) {
+      this.runtime.ingest?.skip(this, turnId)
+      return
+    }
 
     const frontend = this.getFrontend()
     if (!frontend?.capabilities?.contextOnlyItems || frontend.capabilities.nativeDelegation
@@ -125,17 +126,7 @@ export class MemorySession {
   }
 
   async handleTool(op, { turnId, isCurrent = () => true }) {
-    if (this.closed || !isCurrent()) return stale
-    if (turnId && ['remember', 'update', 'delete', 'confirm', 'select'].includes(op?.action)) {
-      const epoch = this.epoch
-      op = await realtimeOperation(this, op, turnId)
-      if (this.closed || epoch !== this.epoch || !isCurrent()) return stale
-      if (needsConfirmation(this)) {
-        const preview = this.preview()
-        this.onStatus(memoryStatus(preview, turnId))
-        return { ...preview, message: '仅听到附和，尚未执行。请用户明确确认。' }
-      }
-    }
+    if (turnId && turnId !== this.turnId && op?.action !== 'search') return stale
     const operation = this.handleOperation(op, { turnId, isCurrent })
     const epoch = this.epoch
     const output = await operation
@@ -167,19 +158,26 @@ export class MemorySession {
       if (['skip', 'delete'].includes(action) || this.pending?.action === 'delete') {
         this.runtime.ingest?.skip(this, turnId)
       }
-      // Qwen Live finishes local ASR after 2s idle. Reads need not wait.
-      const text = await this.transcripts.transcript(turnId, 3000)
-      if (!current()) return stale
-      if (!text || turnId !== this.turns.committedTurnId || this.turns.userSpeaking) return clarify
-      if (action === 'skip' || action === 'cancel' || skip.test(text)) {
+      // Realtime drafts come from structured tools. Only approvals need final ASR.
+      const approval = action === 'confirm' || action === 'select'
+      let text
+      if (approval || this.getFrontend()?.capabilities?.nativeDelegation) {
+        text = await this.transcripts.transcript(turnId, approval ? 5000 : 3000)
+        if (!current()) return stale
+        if (!text || turnId !== this.turns.committedTurnId || this.turns.userSpeaking) return clarify
+      }
+      if (action === 'skip' || action === 'cancel' || this.skippedTurnId === turnId) {
         this.pending = null
         this.runtime.ingest?.skip(this, turnId)
-        return { status: 'skipped', message: '本次不保存。' }
+        return skipped
       }
-      if (action === 'confirm' || action === 'select') {
+      if (approval) {
         const draft = this.pending
         if (!draft || turnId === draft.turnId) return clarify
         const reply = draftReply(draft, text)
+        if (reply?.action === 'clarify') {
+          return { ...this.preview(), message: '仅听到附和，尚未执行。请用户明确确认。' }
+        }
         if (action === 'select') {
           if (reply?.choice !== choice || !draft.options?.[choice - 1]) return clarify
           draft.target = draft.options[choice - 1]
@@ -196,6 +194,7 @@ export class MemorySession {
       if (query) {
         targets = await this.runtime.locate(ctx, query)
         if (!current()) return stale
+        if (this.skippedTurnId === turnId) return skipped
         if (!targets.length) return { status: 'not_found', message: '没有定位到目标，请补充信息。' }
       }
       this.pending = { action, content, query, turnId, target: targets[0], context: this.context() }
