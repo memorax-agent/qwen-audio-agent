@@ -520,6 +520,23 @@ header .ghost.active { color: white; border-color: #785cf480; background: #785cf
 }
 
 .hero { flex: 0 0 auto; text-align: center; }
+.memory-status {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 8px auto;
+  padding: 9px 14px;
+  width: fit-content;
+  max-width: min(100%, 640px);
+  max-height: 18vh;
+  overflow: auto;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: #8e7ed016;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.memory-status strong { white-space: nowrap; color: #7156b9; }
 .hero p { margin: 22px 0 7px; color: #8e7ed0; font-size: 9px; letter-spacing: .23em; }
 .hero h1 { margin: 0; font-size: clamp(28px, 5vw, 42px); letter-spacing: -.045em; }
 .hero small { display: block; min-height: 18px; margin-top: 12px; color: #777582; }

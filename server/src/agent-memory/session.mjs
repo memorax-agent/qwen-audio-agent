@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { draftReply } from './confirmation.mjs'
 import { evidence, memoryContext } from './context.mjs'
-import { parseMemoryDelegation } from './delegation.mjs'
+import { realtimeInput, realtimeOperation, needsConfirmation } from './realtime.mjs'
+import { memoryStatus } from './feedback.mjs'
+import { LiveMemory } from './live.mjs'
 import { memoryToolSource, validOperation } from './tools.mjs'
 
 const clarify = { status: 'clarify', message: '请重新说明要操作的记忆和内容。' }
@@ -9,7 +11,10 @@ const stale = { status: 'cancelled' }
 const skip = /别记|不要记|别保存|不要保存|不留存|do not (?:save|remember)/iu
 
 export class MemorySession {
-  constructor(runtime, { ownerId, sessionId, turns, transcripts, getFrontend }) {
+  constructor(runtime, { ownerId, sessionId, turns, transcripts, getFrontend, onStatus = () => {} }) {
+    this.realtime = {}
+    this.onStatus = onStatus
+    this.live = new LiveMemory(this)
     Object.assign(this, { runtime, ownerId, sessionId, turns, transcripts, getFrontend })
     this.toolSource = memoryToolSource(this)
     this.snapshot = null
@@ -58,6 +63,9 @@ export class MemorySession {
 
   disconnect() {
     this.invalidate()
+    this.live.beginTurn()
+    this.live.prior = null
+    this.realtime = {}
   }
 
   close() {
@@ -70,13 +78,22 @@ export class MemorySession {
 
   beginTurn(turnId) {
     this.interrupt()
+    this.live.beginTurn()
+    this.realtime = { prior: this.realtime.statement }
     this.turnId = turnId
   }
 
   input({ turnId, turnGeneration, transcript, revision }) {
     if (this.closed || turnGeneration !== this.turns.turnGeneration) return
     if (revision || this.turnId !== turnId) this.beginTurn(turnId)
-    const reply = draftReply(this.pending, transcript)
+    let reply
+    if (this.getFrontend()?.capabilities?.nativeDelegation) {
+      reply = draftReply(this.pending, transcript)
+      this.live.input({ turnId, turnGeneration, transcript }, reply)
+    } else {
+      this.realtime = realtimeInput(transcript, this.pending, this.realtime.prior)
+      reply = this.realtime.reply
+    }
     if (this.pending?.action === 'delete' && reply) {
       this.runtime.ingest?.skip(this, turnId)
     } else if (skip.test(transcript) || /忘掉|忘记|删除.{0,20}记忆/u.test(transcript)) {
@@ -103,32 +120,30 @@ export class MemorySession {
       })
   }
 
-  intercept(event, context) {
-    const op = parseMemoryDelegation(event, this.getFrontend()?.provider?.key, this.pending)
-    if (!op) return null
-    if (context.turnGeneration !== undefined && context.turnGeneration !== this.turns.turnGeneration) {
-      return Promise.resolve({ kind: 'result', current: () => false })
-    }
-    const generation = context.turnGeneration ?? this.turns.turnGeneration
-    const current = () => !this.closed && generation === this.turns.turnGeneration
-    const started = performance.now()
-    const fields = { action: op.action, delegationId: event.delegationId, turnId: context.turnId }
-    this.runtime.logger?.info('agent_memory.delegated', fields)
-    const result = this.handleOperation(op, { ...context, isCurrent: current })
-    const epoch = this.epoch
-    return result.then(output => {
-      this.runtime.logger?.info('agent_memory.result_ready', {
-        ...fields, status: output.status, durationMs: Math.round(performance.now() - started),
-      })
-      return {
-        kind: 'result', content: JSON.stringify(output),
-        current: () => current() && output.status !== 'cancelled'
-          && (output.status === 'completed' || this.epoch === epoch),
-        onReceipt: receipt => this.runtime.logger?.info('agent_memory.delivery', {
-          ...fields, accepted: receipt?.accepted === true, durationMs: Math.round(performance.now() - started),
-        }),
+  intercept(event, context, deliver) {
+    return this.live.intercept(event, context, deliver)
+  }
+
+  async handleTool(op, { turnId, isCurrent = () => true }) {
+    if (this.closed || !isCurrent()) return stale
+    if (turnId && ['remember', 'update', 'delete', 'confirm', 'select'].includes(op?.action)) {
+      const epoch = this.epoch
+      op = await realtimeOperation(this, op, turnId)
+      if (this.closed || epoch !== this.epoch || !isCurrent()) return stale
+      if (needsConfirmation(this)) {
+        const preview = this.preview()
+        this.onStatus(memoryStatus(preview, turnId))
+        return { ...preview, message: '仅听到附和，尚未执行。请用户明确确认。' }
       }
-    })
+    }
+    const operation = this.handleOperation(op, { turnId, isCurrent })
+    const epoch = this.epoch
+    const output = await operation
+    if (!this.closed && epoch === this.epoch && isCurrent()) {
+      const status = memoryStatus(output, turnId)
+      if (status) this.onStatus(status)
+    }
+    return output
   }
 
   async handleOperation(op, { turnId, isCurrent = () => true }) {
@@ -183,7 +198,7 @@ export class MemorySession {
         if (!current()) return stale
         if (!targets.length) return { status: 'not_found', message: '没有定位到目标，请补充信息。' }
       }
-      this.pending = { action, content, turnId, target: targets[0], context: this.context() }
+      this.pending = { action, content, query, turnId, target: targets[0], context: this.context() }
       if (targets.length > 1) this.pending.options = targets
       return this.preview()
     } catch {
@@ -194,6 +209,7 @@ export class MemorySession {
   async #confirm(draft, turnId) {
     // Coalesce duplicate calls. Only a new user turn may retry an uncertain receipt.
     if (!draft.attempt || (!draft.inFlight && draft.attemptTurn !== turnId)) {
+      this.onStatus({ turnId, status: 'saving', action: draft.action })
       draft.timestamp ??= Date.now()
       draft.inFlight = true
       draft.attempt = this.runtime.commit(draft.context, {
@@ -203,6 +219,10 @@ export class MemorySession {
     }
     draft.attemptTurn = turnId
     const result = await draft.attempt
+    if (!this.closed && this.turnId === turnId) {
+      this.onStatus({ turnId, status: result.ok === true ? 'completed' : 'unconfirmed',
+        action: draft.action, ok: result.ok === true })
+    }
     if (result.ok !== true) return { status: 'unconfirmed', message: '尚未确认完成，可重试原操作。' }
     if (this.pending === draft) this.pending = null
     return { status: 'completed', action: draft.action }

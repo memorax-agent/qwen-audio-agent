@@ -130,6 +130,7 @@ export function createRealtimeSessionRuntime({
   let realtimeSession
   const memorySession = agentMemory?.createSession({
     ownerId, sessionId, turns, transcripts, getFrontend: () => realtimeSession.frontend,
+    onStatus: status => emit({ type: GatewayServerEvent.AGENT_MEMORY_STATUS, ...status }),
   })
   const hostTools = memorySession ? [...frontendToolSources, memorySession.toolSource] : frontendToolSources
   const clientTools = new ClientToolSource({

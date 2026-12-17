@@ -3407,3 +3407,14 @@ for (const [label, capabilities] of [['full-duplex', { concurrentVoicePlayback: 
     await kit.finish()
   })
 }
+
+test('cancelled memory lookup settles its function call without requesting speech over a new turn', async () => {
+  const { memoryToolSource } = await import('../src/agent-memory/tools.mjs')
+  const source = memoryToolSource({ handleTool: async () => ({ status: 'cancelled' }) })
+  const kit = harness({ frontendToolSources: [source] })
+  await responseToolCall(kit.handler, 'lookup', 'agent_memory', 'lookup-response', { action: 'search', query: '门卡' })
+  await kit.handler.finishToolResponse('lookup-response')
+  assert.equal(kit.outputs[0][1].status, 'cancelled')
+  assert.equal(kit.outputs[0][3].createResponse, false)
+  assert.equal(kit.ensuredResponses.length, 0)
+})

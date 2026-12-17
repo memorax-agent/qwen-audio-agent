@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { assertMemoryProvider } from './provider.mjs'
 import { MemoryIngest } from './ingest.mjs'
+import { MemoryRouter } from './delegation.mjs'
 import { MemorySession } from './session.mjs'
 import { memoryContext } from './context.mjs'
 
 export class MemoryRuntime {
-  constructor({ provider, autoIngest = false, conversationSync, logger }) {
+  constructor({ provider, autoIngest = false, conversationSync, logger, classify }) {
+    this.router = new MemoryRouter(classify, logger)
     this.provider = assertMemoryProvider(provider, { autoIngest })
     this.logger = logger
     this.ingest = autoIngest ? new MemoryIngest({ provider, conversationSync, logger }) : null

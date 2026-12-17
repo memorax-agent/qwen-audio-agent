@@ -26,7 +26,7 @@ export function validOperation(input) {
 
 export function memoryToolSource(session) {
   return {
-    tools: () => [{ name, definition, policy: { maxCallsPerTurn: 4 } }],
-    execute: (_name, args, context) => session.handleOperation(args, context),
+    tools: () => [{ name, definition, policy: { maxCallsPerTurn: 4, responseOnCancellation: 'none' } }],
+    execute: (_name, args, context) => session.handleTool(args, context),
   }
 }

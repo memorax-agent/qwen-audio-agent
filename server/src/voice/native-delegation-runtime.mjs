@@ -194,14 +194,28 @@ export class NativeDelegationRuntime {
       ...(inputContext ? { turnId: inputContext.turnId, turnGeneration: inputContext.turnGeneration } : {}) }
     try {
       if (!binding.taskId && this.intercept) {
-        const result = this.intercept(event, context)
+        const deliver = update => this.enqueue(binding, update)
+        const result = this.intercept(event, context, deliver)
         if (result) {
           binding.intercepted = true
-          result.then(update => this.enqueue(binding, update)).catch(this.onError)
+          result.then(update => {
+            if (update) return deliver(update)
+            if (!this.current(binding)) return
+            binding.intercepted = false
+            this.handleTask(binding, event, context, key)
+          }).catch(this.onError)
           return true
         }
         if (binding.intercepted) return false
       }
+      return this.handleTask(binding, event, context, key)
+    } catch (error) {
+      return this.rejected(binding, error)
+    }
+  }
+
+  handleTask(binding, event, context, key) {
+    try {
       this.assertAvailable()
       // Providers supply execution-ready text, not their native context schema.
       // Later additions update the same task without resubmitting its base input.

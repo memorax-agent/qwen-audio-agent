@@ -295,6 +295,7 @@ export const config = {
   ).toLowerCase() === 'browser' ? 'browser' : 'personal',
   personalOwnerId: process.env.QWEN_AUDIO_AGENT_PERSONAL_OWNER_ID || 'user_personal',
   agentMemoryProvider: (process.env.AGENT_MEMORY_PROVIDER || '').trim().toLowerCase() || 'off',
+  agentMemoryRouterModel: (process.env.AGENT_MEMORY_ROUTER_MODEL || '').trim(),
   agentMemoryMockDelayMs: numberSetting(process.env.AGENT_MEMORY_MOCK_DELAY_MS, 0, { min: 0 }),
   agentMemoryAutoIngest: /^(true|1|on)$/i.test(process.env.AGENT_MEMORY_AUTO_INGEST || ''),
   memoraxBaseUrl: (process.env.MEMORAX_BASE_URL || '').trim(),

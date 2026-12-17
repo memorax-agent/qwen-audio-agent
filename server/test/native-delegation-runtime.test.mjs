@@ -934,3 +934,13 @@ test('typed requests reject missing turn identity, unregistered attachments and 
   assert.match(h.frontend.sends.at(-1).content, /后台 Agent 未配置/u)
   assert.equal(h.operations.list(identity).length, 0)
 })
+
+test('async memory classifier can release an ordinary delegation to the normal task path', async t => {
+  const h = harness(t)
+  h.runtime.intercept = async () => null
+  h.delegate()
+  h.delegate()
+  await until(() => h.runs.size === 1)
+  assert.equal(h.task().objective, 'Build a local preview')
+  assert.equal(h.errors.length, 0)
+})

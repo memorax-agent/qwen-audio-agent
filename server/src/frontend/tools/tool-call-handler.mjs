@@ -231,9 +231,11 @@ export class ToolCallHandler {
       return { handled: true, executed: false, limit }
     }
     const output = await this.executeExternalSource(external, context.args, context)
+    // Close the tool call, but don't start speech for an interrupted lookup.
+    const cancelled = tool.policy?.responseOnCancellation === 'none' && output?.status === 'cancelled'
     const silent = tool.policy?.responseOnSuccess === 'none' && output?.error !== true && output?.isError !== true
     await this.sendOutput(context.callId, output, context.turnId, null,
-      tool.policy?.responseOnSuccess === 'none' ? { createResponse: !silent } : undefined)
+      cancelled || tool.policy?.responseOnSuccess === 'none' ? { createResponse: !cancelled && !silent } : undefined)
     return { handled: true, executed: true, value: output }
   }
 

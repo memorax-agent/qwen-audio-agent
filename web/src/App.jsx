@@ -46,6 +46,7 @@ import {
   taskView,
 } from './task-view.js'
 import { taskHasArtifacts } from './task-artifacts.js'
+import { memoryStatusLabel } from './realtime/memory-status.js'
 import useRealtimeVoice, {
   realtimeModelStatus,
   shouldClaimReleasedVoice,
@@ -226,6 +227,7 @@ export default function App() {
   const [waitingForVoice, setWaitingForVoice] = useState(false)
   const [videoCallOpen, setVideoCallOpen] = useState(false)
   const [messages, setMessages] = useState([])
+  const [memoryStatus, setMemoryStatus] = useState(null)
   const [activity, setActivity] = useState(t('正在检查后台 Agent'))
   const [frontend, setFrontend] = useState({ label: 'Realtime Agent' })
   const [modelStatus, setModelStatus] = useState(() => realtimeModelStatus())
@@ -571,6 +573,12 @@ export default function App() {
   }, [])
 
   const onRealtimeEvent = useCallback(event => {
+    if (event.type === 'agent_memory.status') {
+      setMemoryStatus(event)
+      return
+    }
+    if (event.type === 'turn.started' || event.type === 'gateway.disconnected'
+      || (event.type === 'voice.connection' && event.state !== 'connected')) setMemoryStatus(null)
     const animationEvent = spriteAnimationEventForGatewayEvent(event)
     if (animationEvent) {
       triggerSpriteAnimation(animationEvent)
@@ -1185,6 +1193,7 @@ export default function App() {
     const next = crypto.randomUUID()
     localStorage.setItem('qwen-audio-agent.session', next)
     setSessionId(next)
+    setMemoryStatus(null)
     setMessages([])
     setAgentTasks([])
     currentTurnId.current = ''
@@ -1641,6 +1650,11 @@ export default function App() {
           {turn.afterActivities.map(renderMessage)}
         </section>)}
       </div>
+
+      {memoryStatus && <div className="memory-status" role="status">
+        <strong>{memoryStatusLabel(memoryStatus)}</strong>
+        {memoryStatus.detail && <span>{memoryStatus.detail}</span>}
+      </div>}
 
       {videoCallSupported && videoCallOpen && <div className="visual-stream-dock">
         <VideoCallPanel

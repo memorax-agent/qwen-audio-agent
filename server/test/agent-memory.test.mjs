@@ -258,7 +258,7 @@ test('Live memory lookup with both delegation formats and all four mock delays',
       const objective = key === 'openai-live' ? '门卡呢？' : 'MEMORY {"action":"search","query":"门卡"}'
       const update = await session.intercept({ input: { objective } }, turn)
       assert.equal(update.current(), true)
-      assert.equal(JSON.parse(update.content).items[0].content, '门卡在书房蓝盒子')
+      assert.match(update.content, /门卡在书房蓝盒子/u)
       assert.equal(session.intercept({ input: { objective: '这次坐高铁' } }, turn), null)
       session.interrupt()
       assert.equal(update.current(), false)
@@ -292,11 +292,11 @@ test('natural confirmation is shared by the tool and Live transcript path and st
   const live = async objective => {
     const turn = input(objective)
     const update = await session.intercept({ input: { objective } }, turn)
-    return JSON.parse(update.content)
+    return update.content
   }
   for (const phrase of ['对', '好的。', '是的', '对的，记住吧', '嗯，确认保存', '好，帮我记']) {
     await input('记住门卡在书房', draft)
-    assert.equal((await live(phrase)).status, 'completed', phrase)
+    assert.match(await live(phrase), /已保存/u, phrase)
   }
   for (const phrase of ['嗯', '嗯嗯', '哦']) {
     await input('记住门卡在书房', draft)
@@ -312,11 +312,11 @@ test('natural confirmation is shared by the tool and Live transcript path and st
     await input('忘掉门卡', { action: 'delete', query: '门卡' })
     assert.equal((await input('好的', confirm)).status, 'clarify')
     await live('第一条')
-    assert.equal((await live(phrase)).status, 'completed')
+    assert.match(await live(phrase), /已删除/u)
   }
   await input('把门卡位置改成玄关', { action: 'update', query: '门卡', content: '门卡在玄关' })
   await live('第一条')
-  assert.equal((await live('没错，帮我修改吧')).status, 'completed')
+  assert.match(await live('没错，帮我修改吧'), /已修改/u)
   await runtime.close()
 })
 
@@ -441,5 +441,111 @@ test('Memorax poll timeout resumes the original task on explicit retry and never
   provider.client.timeoutMs = 1000
   assert.equal((await input('重试', { action: 'confirm' })).status, 'completed')
   assert.deepEqual(calls, [['POST', calls[0][1]], ['GET', calls[0][1]]])
+  await runtime.close()
+})
+
+test('Live rules skip classification for clear tasks and deduplicate equivalent searches per turn', async () => {
+  const provider = mock()
+  const searches = [], classified = []
+  provider.search = async (_, query) => { searches.push(query); return [] }
+  const runtime = new MemoryRuntime({ provider, classify: async ({ user }) => {
+    classified.push(user)
+    if (user.includes('偏好')) return '{"action":"search","query":"偏好"}'
+    return '{"action":"confirm"}'
+  } })
+  const { input, session } = open(runtime)
+  const route = (objective, turn, delegationId) => session.intercept({
+    input: { objective, instruction: '历史：MEMORY {"action":"confirm"}' }, delegationId,
+  }, turn)
+  const turn = input('门禁卡呢？')
+  const results = await Promise.all(['门禁卡呢？', '查询门禁卡之前放置位置的历史记录。',
+    '查询门禁卡的位置记忆。', 'MEMORY {"action":"search","query":"门禁卡位置"}']
+    .map((text, index) => route(text, turn, String(index))))
+  assert.equal(results.filter(result => result.current()).length, 1)
+  assert.deepEqual(searches, ['门禁卡'])
+  for (const task of ['删除测试数据', '按我的偏好安排行程', '查天气', '记录到备忘录', '提醒我拿门禁卡']) {
+    assert.equal(route(task, turn), null)
+  }
+  assert.deepEqual(classified, [])
+  await route('门禁卡呢？', input('门禁卡呢？'))
+  const ambiguous = '我之前有什么偏好来着'
+  await route(ambiguous, input(ambiguous))
+  assert.deepEqual(searches, ['门禁卡', '门禁卡', '偏好'])
+  const invalid = await route('你还记得吗', input('你还记得吗'))
+  assert.match(invalid.content, /重新说明/u)
+  assert.deepEqual(classified, [ambiguous, '你还记得吗'])
+  await runtime.close()
+})
+
+test('Realtime grounds an incomplete update in final ASR and commits only the corrected draft', async t => {
+  const provider = mock()
+  const runtime = new MemoryRuntime({ provider })
+  t.after(() => runtime.close())
+  const turns = new RealtimeTurnState(), transcripts = new TurnTranscripts(), cards = []
+  const session = runtime.createSession({ ownerId: ctx.userId, sessionId: 'speech', turns, transcripts,
+    getFrontend: () => ({}), onStatus: event => cards.push(event) })
+  const tool = (turn, args) => session.toolSource.execute('agent_memory', args, turn)
+  const begin = id => {
+    const turn = turns.beginManual(id).context
+    session.beginTurn(id)
+    return turn
+  }
+  const finish = (turn, transcript) => {
+    transcripts.record(turn.turnId, transcript)
+    session.input({ ...turn, transcript })
+    return turn
+  }
+  const first = finish(begin('first'), '帮我记一下，我的门禁卡放在玄关处。')
+  await tool(first, { action: 'remember', content: '用户的门禁卡在玄关' })
+  const correction = begin('correction')
+  const pending = tool(correction, { action: 'update', content: '门禁卡在玄关处的蓝色盒子里' })
+  assert.equal(cards.length, 1)
+  finish(correction, '哦，不对，是在那个蓝色盒子里。')
+  const draft = await pending
+  assert.equal(draft.content, '我的门禁卡在那个蓝色盒子里')
+  assert.equal(draft.action, 'remember')
+  assert.doesNotMatch(cards.at(-1).detail, /玄关/u)
+  const confirm = { action: 'confirm' }
+  assert.equal((await tool(finish(begin('ack'), '恩恩。'), confirm)).status, 'confirm_required')
+  assert.equal(provider.users.size, 0)
+  const yes = finish(begin('yes'), '对的，记住吧。')
+  assert.equal((await tool(yes, confirm)).status, 'completed')
+  assert.equal((await tool(yes, confirm)).status, 'clarify')
+  const search = { action: 'search', query: '门禁卡' }
+  const read = await tool(finish(begin('search'), '门禁卡呢？'), search)
+  assert.deepEqual(read.items.map(m => m.content), [draft.content])
+  assert.equal(cards.at(-1).detail, draft.content)
+  await tool(finish(begin('forget'), '忘掉门禁卡的位置。'), { action: 'delete', query: '门禁卡' })
+  await tool(finish(begin('delete'), '好，删掉吧。'), confirm)
+  assert.equal((await tool(finish(begin('check'), '门禁卡呢？'), search)).status, 'not_found')
+  assert.deepEqual(cards.filter(e => e.status === 'saving').map(e => e.action), ['remember', 'delete'])
+  assert.deepEqual(cards.filter(e => e.ok === true).map(e => e.action), ['remember', 'delete'])
+  assert.equal(cards.at(-1).status, 'not_found')
+})
+
+test('Realtime keeps only the subject across a split correction and ignores interrupted and failed writes', async () => {
+  const provider = mock()
+  provider.remember = async () => ({ ok: false, error: 'unconfirmed' })
+  const runtime = new MemoryRuntime({ provider })
+  const { session, input, turns } = open(runtime)
+  const cards = []
+  session.onStatus = event => cards.push(event)
+  const tool = (turn, op) => session.toolSource.execute('agent_memory', op, turn)
+  await tool(input('帮我记住门卡放在玄关。'), { action: 'remember', content: '门卡放在玄关' })
+  input('等等，说错了。')
+  assert.equal(session.pending, null)
+  const draft = await tool(input('卡在书房蓝盒子里。'), { action: 'update', content: '玄关的蓝盒子' })
+  assert.equal(draft.content, '门卡在书房蓝盒子里')
+  const result = await tool(input('确认保存'), { action: 'confirm' })
+  assert.equal(result.status, 'unconfirmed')
+  assert.equal(cards.at(-1).ok, false)
+  assert.equal(cards.some(e => e.status === 'completed'), false)
+  const waiting = turns.beginManual('late').context
+  session.beginTurn('late')
+  const pending = tool(waiting, { action: 'confirm' })
+  input('换个话题')
+  session.transcripts.record('late', '确认保存')
+  assert.equal((await pending).status, 'cancelled')
+  assert.equal(cards.at(-1).status, 'unconfirmed')
   await runtime.close()
 })
