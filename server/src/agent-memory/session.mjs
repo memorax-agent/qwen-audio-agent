@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { draftReply } from './confirmation.mjs'
-import { evidence, memoryContext } from './context.mjs'
+import { evidence } from './context.mjs'
 import { memoryStatus } from './feedback.mjs'
 import { LiveMemory } from './live.mjs'
 import { memoryToolSource, validOperation } from './tools.mjs'
@@ -99,24 +99,7 @@ export class MemorySession {
     if (this.pending && (turnId === this.pending.turnId ? revision : !reply)) this.pending = null
     if (this.pending?.action === 'forget' || /忘掉|忘记|删除.{0,20}记忆/u.test(transcript)) {
       this.runtime.ingest?.skip(this, turnId)
-      return
     }
-
-    const frontend = this.getFrontend()
-    if (!frontend?.capabilities?.contextOnlyItems || frontend.capabilities.nativeDelegation
-      || this.pending || !transcript) return
-    const epoch = this.epoch
-    const controller = this.query = new AbortController()
-    const current = () => this.getFrontend() === frontend && frontend.ready && epoch === this.epoch
-      && !this.turns.userSpeaking && turnGeneration === this.turns.turnGeneration
-      && this.query === controller && !controller.signal.aborted
-    this.runtime.search(this.context(controller.signal), transcript, 3)
-      .then(items => {
-        if (items.length && current()) return frontend.appendUserContext(memoryContext(items), { shouldInject: current })
-      })
-      .catch(() => {
-        if (current()) this.runtime.logger?.warn('agent_memory.recall_unavailable')
-      })
   }
 
   intercept(event, context, deliver) {

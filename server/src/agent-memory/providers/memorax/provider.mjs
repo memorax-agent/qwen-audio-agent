@@ -1,5 +1,12 @@
 import { MemoraxClient } from './client.mjs'
 
+// Server messages can echo user input. Only log status codes and fixed labels.
+function failureStatus(error) {
+  if (Number.isInteger(error?.status)) return error.status
+  if (error?.name === 'TimeoutError' || error?.cause?.name === 'TimeoutError') return 'timeout'
+  return error?.name === 'AbortError' ? 'aborted' : 'network_error'
+}
+
 function memory(hit, userId) {
   if (hit.user_id !== userId) throw new Error('Memory owner mismatch')
   const summary = hit.object_type === 'summary'
@@ -25,12 +32,19 @@ export class MemoraxProvider {
   }
 
   async search(ctx, query, { limit = 5 } = {}) {
-    const result = await this.client.request(ctx, 'search', {
-      user_id: ctx.userId, query, top_k: Math.min(50, limit),
-      mode: 'fast', output_mode: 'facts', sources: ['dialogue'],
-    })
-    if (result.status !== 'completed' || !Array.isArray(result.data)) throw new Error('Search unavailable')
-    return result.data.slice(0, limit).map(hit => memory(hit, ctx.userId))
+    let result
+    try {
+      result = await this.client.request(ctx, 'search', {
+        user_id: ctx.userId, query, top_k: Math.min(50, limit),
+        mode: 'fast', output_mode: 'facts', sources: ['dialogue'],
+      })
+      if (result.status !== 'completed' || !Array.isArray(result.data)) throw new Error('Search unavailable')
+      return result.data.slice(0, limit).map(hit => memory(hit, ctx.userId))
+    } catch (error) {
+      const status = result ? 'invalid_response' : failureStatus(error)
+      if (status !== 'aborted') this.logger?.warn('agent_memory.memorax_search_failed', { status })
+      throw error
+    }
   }
 
   async write(ctx, path, body) {
@@ -52,11 +66,7 @@ export class MemoraxProvider {
       const ids = (result.memory?.results || []).flatMap(group => group.fact_ids || [])
       return { ok: true, ...(ids.length ? { memoryIds: ids } : {}) }
     } catch (error) {
-      // Only fixed endpoint names and status codes. Server messages can echo input.
-      const status = Number.isInteger(error?.status) ? error.status
-        : error?.name === 'TimeoutError' || error?.cause?.name === 'TimeoutError' ? 'timeout'
-          : error?.name === 'AbortError' ? 'aborted' : 'network_error'
-      this.logger?.warn('agent_memory.memorax_write_failed', { path, status })
+      this.logger?.warn('agent_memory.memorax_write_failed', { path, status: failureStatus(error) })
       return { ok: false, error: 'unconfirmed' }
     }
   }

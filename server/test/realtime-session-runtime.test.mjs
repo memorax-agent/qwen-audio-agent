@@ -1871,7 +1871,7 @@ test('Qwen Live memory delegates before ASR completes, bypassing an unavailable 
   assert.equal(f.nativeUpdates.length, turns)
 })
 
-test('Realtime agent memory exposes only the new tool and suppresses queued injections on interruption', async t => {
+test('Realtime loads opening preferences and only searches when the model calls agent_memory', async t => {
   const { MemoryRuntime } = await import('../src/agent-memory/runtime.mjs')
   const { MockMemoryProvider } = await import('../src/agent-memory/providers/mock/provider.mjs')
   const { frontendTools, buildFrontendInstructions } = await import('../src/frontend/frontend-tools.mjs')
@@ -1884,20 +1884,20 @@ test('Realtime agent memory exposes only the new tool and suppresses queued inje
   assert.ok(names.includes('agent_memory'))
   assert.ok(!names.includes('memory') && !names.includes('recall'))
   assert.match(buildFrontendInstructions(f.initialContext), /偏好东航/u)
-  const queued = []
+  const search = t.mock.method(provider, 'search')
   f.capabilities.contextOnlyItems = true
-  f.appendUserContext = (text, opts) => queued.push({ text, ...opts })
-  speak(f, 'travel', '出差行程')
-  await until(() => queued.length)
-  assert.equal(queued[0].shouldInject(), true)
+  speak(f, 'hello', '你好')
+  speak(f, 'thanks', '谢谢')
   speak(f, 'card', '门卡呢')
-  assert.equal(queued[0].shouldInject(), false)
+  await tick()
+  assert.equal(search.mock.callCount(), 0)
   f.emit({ type: 'response.created', response: { id: 'lookup' } })
   f.emit({ type: 'response.function_call_arguments.done', response_id: 'lookup', name: 'agent_memory',
     call_id: 'lookup-id', arguments: JSON.stringify({ action: 'search', query: '门卡' }) })
   f.emit({ type: 'response.done', response: { id: 'lookup', status: 'completed' } })
   await until(() => f.outputs.length)
   assert.match(JSON.stringify(f.outputs[0].result), /not_found/)
+  assert.deepEqual(search.mock.calls.map(call => call.arguments[1]), ['门卡'])
 })
 
 test('opt-in ingest waits for completed replies, skips no-save turns and drains on close', async t => {

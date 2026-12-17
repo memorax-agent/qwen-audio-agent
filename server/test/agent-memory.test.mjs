@@ -459,6 +459,24 @@ test('Memorax logs only sanitized endpoint and status for HTTP, service and netw
   ].map(([path, status]) => ['agent_memory.memorax_write_failed', { path, status }]))
 })
 
+test('Memorax search logs only safe statuses and propagates failures and interruptions', async () => {
+  const warnings = []
+  const provider = new MemoraxProvider({
+    baseUrl: 'https://example.invalid', apiKey: 'secret',
+    logger: { warn: (...args) => warnings.push(args) },
+  })
+  for (const status of [401, 422, 500]) {
+    provider.client.fetch = async () => Response.json({ detail: 'secret' }, { status })
+    await assert.rejects(provider.search(ctx, 'private query'), { status })
+  }
+  for (const name of ['TimeoutError', 'AbortError']) {
+    provider.client.fetch = async () => { throw new DOMException('secret', name) }
+    await assert.rejects(provider.search(ctx, 'private query'), { name })
+  }
+  assert.deepEqual(warnings, [401, 422, 500, 'timeout'].map(status =>
+    ['agent_memory.memorax_search_failed', { status }]))
+})
+
 test('Memorax poll timeout resumes the original task on explicit retry and never re-posts', async () => {
   const warnings = [], calls = []
   const provider = new MemoraxProvider({
