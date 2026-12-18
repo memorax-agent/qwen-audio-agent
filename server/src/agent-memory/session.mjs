@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { draftReply } from './confirmation.mjs'
-import { evidence } from './context.mjs'
+import { candidateGuidance, evidence } from './context.mjs'
 import { memoryStatus } from './feedback.mjs'
 import { LiveMemory } from './live.mjs'
 import { memoryToolSource, validOperation } from './tools.mjs'
@@ -30,7 +30,7 @@ export class MemorySession {
     if (this.closed || this.snapshot) return
     this.loading?.abort()
     const controller = this.loading = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 1000)
+    const timeout = setTimeout(() => controller.abort(), 1500)
     try {
       const items = await Promise.race([
         this.runtime.provider.loadContext(this.context(controller.signal)),
@@ -131,6 +131,9 @@ export class MemorySession {
         const controller = this.query = new AbortController()
         const items = await this.runtime.search(this.context(controller.signal), query)
         if (!current()) return stale
+        if (items.some(item => item.metadata?.candidate)) {
+          return { status: 'candidates', message: candidateGuidance, items: evidence(items) }
+        }
         return { status: items.length ? 'found' : 'not_found', items: evidence(items) }
       }
       // A delegation can arrive before ASR. Never borrow another turn's "yes".
@@ -182,17 +185,23 @@ export class MemorySession {
     }
     draft.attemptTurn = turnId
     const result = await draft.attempt
+    if (draft.action === 'forget' && result.error === 'unsupported') {
+      if (this.pending === draft) this.pending = null
+      return { status: 'unsupported', message: '当前记忆环境暂不支持删除记忆。' }
+    }
     if (draft.action === 'forget' && result.error === 'not_found') {
       if (this.pending === draft) this.pending = null
       return { status: 'not_found', message: '没有找到与该范围匹配的记忆。' }
     }
+    const accepted = result.ok === true && result.accepted === true
+    const status = accepted ? 'accepted' : result.ok === true ? 'completed' : 'unconfirmed'
     if (!this.closed && this.turnId === turnId) {
-      this.onStatus({ turnId, status: result.ok === true ? 'completed' : 'unconfirmed',
-        action: draft.action, ok: result.ok === true })
+      this.onStatus({ turnId, status, action: draft.action, ok: status === 'completed' })
     }
     if (result.ok !== true) return { status: 'unconfirmed', message: '尚未确认完成，可重试原操作。' }
     if (this.pending === draft) this.pending = null
-    return { status: 'completed', action: draft.action }
+    if (accepted) return { status, action: draft.action, message: '保存请求已受理，正在处理，尚未确认保存完成。' }
+    return { status, action: draft.action }
   }
 
   preview() {

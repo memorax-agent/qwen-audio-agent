@@ -82,7 +82,7 @@ export class LiveMemory {
     const epoch = session.epoch
     const output = await operation
     const valid = () => current() && output.status !== 'cancelled'
-      && (output.status === 'completed' || session.epoch === epoch)
+      && (output.status === 'completed' || output.status === 'accepted' || session.epoch === epoch)
     if (!valid()) return ignored
     const content = receipt(output)
     if (deliver && output.status === 'confirm_required') {

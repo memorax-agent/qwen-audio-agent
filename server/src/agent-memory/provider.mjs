@@ -2,7 +2,7 @@
  * @typedef {{userId:string, sessionId:string, requestId:string, signal?:AbortSignal}} MemoryContext
  * @typedef {{content:string, source?:string, timestamp?:number, metadata?:object}} MemoryInput
  * @typedef {MemoryInput & {id:string}} Memory
- * @typedef {{ok:boolean, memoryIds?:string[], deletedCount?:number, error?:string}} MemoryResult
+ * @typedef {{ok:boolean, accepted?:boolean, taskId?:string, memoryIds?:string[], deletedCount?:number, error?:string}} MemoryResult
  * @typedef {{role:'user'|'assistant', content:string, timestamp?:number, metadata?:object}} Message
  * @typedef {object} MemoryProvider
  * @property {(ctx:MemoryContext) => Promise<Memory[]>} loadContext

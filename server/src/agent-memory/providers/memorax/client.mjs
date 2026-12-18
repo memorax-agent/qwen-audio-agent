@@ -1,13 +1,19 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
 export class MemoraxClient {
-  constructor({ baseUrl, apiKey, fetchImpl = fetch, timeoutMs = 10000, pollMs = 150 }) {
+  constructor({ baseUrl, apiKey, fetchImpl = fetch, timeoutMs = 10000, pollMs,
+    apiMode = 'default', platform = 'memory', pollTimeoutMs = 60000, waitForCompletion = false }) {
     if (!baseUrl || !apiKey) throw new Error('MEMORAX_BASE_URL and MEMORAX_API_KEY are required')
+    if (!['default', 'preview'].includes(apiMode)) throw new Error('MEMORAX_API_MODE must be default or preview')
+    this.preview = apiMode === 'preview'
     this.url = baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '') + '/v1/memories/'
     this.headers = { Authorization: 'Token ' + apiKey, 'Content-Type': 'application/json' }
+    if (this.preview) this.headers['X-Platform'] = platform
     this.fetch = fetchImpl
     this.timeoutMs = timeoutMs
-    this.pollMs = pollMs
+    this.pollMs = pollMs ?? (this.preview ? 500 : 150)
+    this.pollTimeoutMs = pollTimeoutMs
+    this.waitForCompletion = waitForCompletion
     // The draft retains its context for retries. Resume polling an accepted
     // task without issuing another mutation or extending the draft lifetime.
     this.acceptedWrites = new WeakMap()
@@ -29,28 +35,48 @@ export class MemoraxClient {
       // A 503 may still carry a task reference. Verify it instead of re-posting.
       const task = reply?.error?.details?.task_id
       if (response.status === 503 && task && body && path !== 'search') {
-        return { status: 'accepted', task_id: task }
+        return { status: 'pending', task_id: task }
       }
       throw Object.assign(new Error('Memorax HTTP ' + response.status), { status: response.status })
     }
-    return reply.success === true ? reply.data : reply
+    const result = reply.success === true ? reply.data : reply
+    if (this.preview && path === 'add') {
+      if (response.status === 202 && (result?.status !== 'accepted' || !result.task_id)) {
+        throw new Error('Invalid acceptance receipt')
+      }
+      if (response.status !== 202 && result?.status === 'accepted') return { ...result, status: 'pending' }
+    }
+    return result
   }
 
   async write(ctx, path, body) {
-    const deadline = AbortSignal.timeout(this.timeoutMs)
+    const deadline = AbortSignal.timeout(this.preview ? this.pollTimeoutMs : this.timeoutMs)
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, deadline]) : deadline
     const scope = { ...ctx, signal }
     const previous = this.acceptedWrites.get(ctx)
     const accepted = previous?.path === path && previous.requestId === ctx.requestId
       ? previous.accepted : await this.request(scope, path, body)
+    if (this.preview && path === 'add' && !this.waitForCompletion && accepted.status === 'accepted'
+      && accepted.task_id) return accepted
+    if (accepted?.task_id) this.acceptedWrites.set(ctx, { path, requestId: ctx.requestId, accepted })
+    const result = await this.poll(scope, accepted)
+    this.acceptedWrites.delete(ctx)
+    return result
+  }
+
+  async poll(ctx, accepted) {
+    const { signal } = ctx
     let result = accepted
+    let interval = this.pollMs
     let failures = 0
     while (['accepted', 'processing', 'pending'].includes(result.status)) {
       if (!accepted.task_id) throw new Error('Missing task ID')
-      if (result === accepted) this.acceptedWrites.set(ctx, { path, requestId: ctx.requestId, accepted })
-      await delay(this.pollMs, undefined, { signal })
+      await delay(interval, undefined, { signal })
+      if (this.preview) interval = Math.min(interval * 2, 2000)
       try {
-        result = await this.request(scope, 'status/' + encodeURIComponent(accepted.task_id))
+        const task = encodeURIComponent(accepted.task_id)
+        const path = this.preview ? 'add/status/' + task + '?user_id=' + encodeURIComponent(ctx.userId) : 'status/' + task
+        result = await this.request(ctx, path)
         failures = 0
       } catch (error) {
         // Retry only the status read. A second POST may enqueue a duplicate.
@@ -58,7 +84,6 @@ export class MemoraxClient {
           || (error.status < 500 && error.status !== 429)) throw error
       }
     }
-    this.acceptedWrites.delete(ctx)
     return result
   }
 }

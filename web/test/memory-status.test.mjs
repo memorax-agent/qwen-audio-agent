@@ -12,3 +12,9 @@ test('memory success labels require a terminal Gateway receipt with explicit suc
     assert.notEqual(memoryStatusLabel({ status: 'confirm_required', action }), label)
   }
 })
+
+test('an accepted write, unsupported deletion and search candidates have distinct non-terminal labels', () => {
+  assert.equal(memoryStatusLabel({ status: 'accepted', action: 'remember', ok: true }), '保存请求已受理')
+  assert.equal(memoryStatusLabel({ status: 'unsupported', action: 'forget' }), '暂不支持删除')
+  assert.equal(memoryStatusLabel({ status: 'candidates' }), '候选记忆待核实')
+})
