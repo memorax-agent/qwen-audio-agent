@@ -46,6 +46,49 @@ test('factory keeps standard mode isolated and supports a custom Preview platfor
   await Promise.all([standard.close(), preview.close()])
 })
 
+test('HTTPS gateway stays local to its client and a namespace scopes every operation and receipt', async t => {
+  const baseUrl = 'https://preview.gateway.example.invalid'
+  const tlsServername = 'gateway.example.invalid'
+  for (const invalid of ['http://preview.gateway.example.invalid', 'https://elsewhere.invalid',
+    'https://deep.preview.gateway.example.invalid']) {
+    assert.throws(() => new MemoraxProvider({ ...config, baseUrl: invalid, tlsServername }), /TLS_SERVERNAME/)
+  }
+  assert.throws(() => new MemoraxProvider({ ...config, namespace: 'foo_bar' }), /NAMESPACE/)
+  const calls = []
+  const owner = 'site-1_' + ctx.userId
+  let returnedOwner = owner
+  const provider = make(t, async (url, init) => {
+    calls.push({ url, ...init })
+    if (init.method === 'GET') return terminal()
+    if (url.endsWith('/add')) return accepted()
+    if (url.endsWith('/forget')) return Response.json({ status: 'success', deleted_count: 1 })
+    return searchResult([{ type: 'summary', id: 'item', user_id: returnedOwner, content: 'test content' }])
+  }, { baseUrl, tlsServername, namespace: 'site-1', waitForCompletion: true })
+  assert.equal((await provider.remember(ctx, { content: 'test content' })).ok, true)
+  assert.equal((await provider.search(ctx, 'query'))[0].content, 'test content')
+  returnedOwner = ctx.userId
+  await assert.rejects(provider.search(ctx, 'query'), /owner mismatch/)
+  assert.equal((await provider.forget(ctx, 'query')).ok, true)
+  assert.equal(calls.length, 5)
+  const dispatcher = calls[0].dispatcher
+  assert.ok(dispatcher)
+  for (const call of calls) {
+    assert.ok(call.url.startsWith(baseUrl + '/v1/memories/'))
+    assert.equal(call.redirect, 'error')
+    assert.equal(call.dispatcher, dispatcher)
+    if (call.method === 'GET') assert.equal(new URL(call.url).searchParams.get('user_id'), owner)
+    else assert.equal(JSON.parse(call.body).user_id, owner)
+  }
+  await provider.close()
+  assert.equal(dispatcher.destroyed, true)
+  const direct = make(t, async (_, init) => {
+    assert.equal(init.dispatcher, undefined)
+    assert.equal(JSON.parse(init.body).user_id, ctx.userId)
+    return searchResult([])
+  })
+  await direct.search(ctx, 'query')
+})
+
 test('Preview returns on 202, then polls the original scoped task through processing and transient 503', async t => {
   const calls = [], logs = []
   const gate = Promise.withResolvers()

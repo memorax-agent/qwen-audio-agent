@@ -39,18 +39,19 @@ export class MemoraxProvider {
     if (!ctx.userId?.trim()) throw new Error('Missing memory owner')
     let result
     try {
-      const params = { user_id: ctx.userId, query, top_k: Math.min(50, limit) }
+      const userId = this.client.ownerId(ctx.userId)
+      const params = { user_id: userId, query, top_k: Math.min(50, limit) }
       if (this.client.preview) {
         if (tokenLimit != null) params.token_limit = tokenLimit
         result = await this.client.request(ctx, 'search', params)
-        return previewResults(result, ctx.userId, opening)
+        return previewResults(result, userId, opening)
       }
       result = await this.client.request(ctx, 'search', {
         ...params,
         mode: 'fast', output_mode: 'facts', sources: ['dialogue'],
       })
       if (result.status !== 'completed' || !Array.isArray(result.data)) throw new Error('Search unavailable')
-      return result.data.slice(0, limit).map(hit => memory(hit, ctx.userId))
+      return result.data.slice(0, limit).map(hit => memory(hit, userId))
     } catch (error) {
       const status = result ? 'invalid_response' : failureStatus(error)
       if (status !== 'aborted') this.logger?.warn('agent_memory.memorax_search_failed', { status })
@@ -62,7 +63,7 @@ export class MemoraxProvider {
     if (!ctx.userId?.trim()) return { ok: false, error: 'missing_user_id' }
     if (this.shutdown.signal.aborted) return { ok: false, error: 'closed' }
     try {
-      const result = await this.client.write(ctx, path, { ...body, user_id: ctx.userId })
+      const result = await this.client.write(ctx, path, { ...body, user_id: this.client.ownerId(ctx.userId) })
       if (this.client.preview && path === 'add') {
         if (result.status !== 'accepted') return previewResult(result, this.logger)
         this.track(ctx, result)
@@ -108,6 +109,7 @@ export class MemoraxProvider {
   async close() {
     this.shutdown.abort()
     await Promise.allSettled(this.polls)
+    await this.client.close()
   }
 
   async add(ctx, messages) {

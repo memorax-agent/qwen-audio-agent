@@ -306,6 +306,8 @@ export const config = {
   agentMemoryMockDelayMs: numberSetting(process.env.AGENT_MEMORY_MOCK_DELAY_MS, 0, { min: 0 }),
   agentMemoryAutoIngest: /^(true|1|on)$/i.test(process.env.AGENT_MEMORY_AUTO_INGEST || ''),
   memoraxBaseUrl: (process.env.MEMORAX_BASE_URL || '').trim(),
+  memoraxTlsServername: (process.env.MEMORAX_TLS_SERVERNAME || '').trim(),
+  memoraxNamespace: (process.env.MEMORAX_NAMESPACE || '').trim(),
   memoraxApiKey: (process.env.MEMORAX_API_KEY || '').trim(),
   memoraxApiMode: (process.env.MEMORAX_API_MODE || '').trim().toLowerCase() || 'default',
   memoraxPlatform: (process.env.MEMORAX_PLATFORM || '').trim() || 'memory',
