@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>灵犀 · 语音测试台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><div class="wrap bar">
+    <div class="brand"><i class="brandmark"><b></b><b></b><b></b><b></b><b></b></i>灵犀<span>语音测试台</span></div>
+    <nav><button class="active" id="home">实时测试</button><button id="logs">测试记录 <sup id="count">0</sup></button></nav>
+    <span class="status" id="connect" role="status">连接中</span>
+    <button class="small" id="help" title="使用说明" aria-label="使用说明" data-icon="help"></button>
+  </div></header>
+  <main class="wrap">
+    <div id="banner" role="alert" hidden><span></span><button id="retry">重新连接</button></div>
+    <div id="local" hidden><span id="localText">此地址可测试样本、录音和文字。电脑实时收音请下载后用 Chrome 或 Edge 打开，文件含测试凭证，请勿转发。</span>
+      <div class="tools"><button id="https" class="primary" data-icon="mic" hidden>浏览器收音</button>
+      <button id="download" class="secondary" data-icon="download">下载麦克风版</button></div></div>
+    <section id="live">
+      <div class="lead"><div><h1>实时测试</h1><p>会话和记忆均为模拟数据，重连后清空。可试说「记住门卡在蓝色背包里」。</p></div>
+        <div class="tools"><button class="secondary" id="reset" data-icon="reset">重置测试</button><button class="secondary" id="run" data-icon="play">一键回归</button></div>
+      </div>
+      <div class="grid">
+        <article class="card device">
+          <div class="boxhead"><h2><i data-icon="glasses"></i>眼镜预览</h2>
+            <div class="tabs"><button id="deskMode" class="active" data-cmd="打开编程">会话</button><button id="chatMode" data-cmd="聊天">聊天</button></div>
+          </div>
+          <div id="stage"><div id="glass"></div></div>
+          <div class="shortcuts">
+            <button data-cmd="回退" data-icon="back">回退</button><button data-cmd="上一页" data-icon="up">上一页</button><button data-cmd="下一页" data-icon="down">下一页</button><button data-cmd="换会话" data-icon="list">会话列表</button>
+          </div>
+          <div class="dock">
+            <button class="primary" id="mic" data-icon="mic">开始收音</button>
+            <div class="signal"><canvas id="wave" aria-hidden="true"></canvas><span id="meter">麦克风未开启</span><time id="duration">00:00</time></div>
+            <button id="mute" data-icon="speaker" class="small" title="关闭播报" aria-label="关闭播报"></button>
+          </div>
+          <div class="devicefoot"><span>RV301 · 480 × 352</span><span id="transport">等待连接</span></div>
+          <label class="recordopt"><input type="checkbox" id="tape" autocomplete="off">仅本页保留最近 60 秒录音，供回放与手动同步</label>
+          <p class="voiceTip">试试「替我问问最后一个会话，结果什么时候好」。草稿核对完再说「发送」。</p>
+        </article>
+        <div class="right">
+          <article class="card diagnose">
+            <div class="boxhead"><h2><i data-icon="radar"></i>本轮诊断</h2><span class="tag" id="resultTag">等待输入</span></div>
+            <div class="steps" id="steps"></div>
+            <div id="outcome" role="status">开启收音，或在下方选择一条语音样本。</div>
+            <div class="diagnosefoot"><span id="elapsed">本轮耗时　—</span><button id="mark" data-icon="flag" disabled>标记问题</button></div>
+          </article>
+          <article class="card controls">
+            <div class="boxhead"><h2><i data-icon="test"></i>快速测试</h2>
+              <button id="upload" data-icon="upload">导入音频</button><input type="file" id="file" accept="audio/*" hidden></div>
+            <div id="samples"></div>
+            <form id="form"><input id="entry" type="text" maxlength="300" placeholder="输入一句话，单独测试指令理解" aria-label="文字指令" autocomplete="off">
+              <button class="primary" type="submit" id="submit" data-icon="send" aria-label="发送测试文字"></button></form>
+            <div class="bottomline"><span id="tip">语音样本经过真实识别，文字测试跳过收音和转写。</span><button id="cancel" hidden>停止测试</button></div>
+          </article>
+        </div>
+      </div>
+      <section class="card report" id="report" hidden></section>
+    </section>
+    <section id="history" hidden>
+      <div class="lead"><div><h1>测试记录</h1><p>可逐轮对照页面和回放已保留的录音。导出不含录音。</p></div>
+        <div class="tools"><button class="secondary" id="clear" data-icon="clear">清空</button><button class="secondary" id="export" data-icon="download">导出 JSON</button></div></div>
+      <div class="card sharing"><div><h2>同步诊断</h2><p id="shareNote" role="status">可同步本页或旧版 JSON。仅在确认后发往自托管服务，24 小时后自动删除。</p></div>
+        <div class="tools"><button class="secondary" id="uploadLog">同步旧版 JSON</button>
+        <input type="file" id="logFile" hidden accept=".json,application/json">
+        <button class="primary" id="share" data-icon="upload">同步本页</button></div></div>
+      <div class="card records"><div class="boxhead"><div class="tabs"><button id="all" class="active">全部</button><button id="issues">已标记</button></div><span id="stats"></span></div><div id="rows"></div></div>
+    </section>
+    <footer>灵犀语音 &nbsp; / &nbsp; RV301 &nbsp; · &nbsp; <span>仅在主动开启后采集麦克风，离开页面即停止。</span></footer>
+  </main>
+  <dialog id="modal"><form method="dialog" id="dialogForm"><div class="boxhead"><h2 id="modalTitle"></h2><button type="button" class="small" data-icon="close" id="dismiss" aria-label="关闭"></button></div><div id="content"></div><div class="tools"><button value="ok" id="ok" class="primary">知道了</button></div></form></dialog>
+  <script type="module" src="/lab.js"></script>
+</body>
+</html>

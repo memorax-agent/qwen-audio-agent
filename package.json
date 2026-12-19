@@ -61,6 +61,9 @@
     "./realtime-provider": "./server/src/voice/realtime-provider-extension.mjs",
     "./web-retrieval": "./server/src/frontend/retrieval/providers/web-retrieval.mjs",
     "./knowledge-provider": "./server/src/knowledge/provider.mjs",
+    "./agent-memory": "./server/src/agent-memory/module.mjs",
+    "./turn-transcripts": "./server/src/frontend/tools/turn-transcripts.mjs",
+    "./native-codex-sessions": "./server/src/backend/native-codex/index.mjs",
     "./memory-provider": "./server/src/memory/provider.mjs",
     "./voicemem-provider": "./server/src/memory/providers/voicemem/provider.mjs",
     "./settings": "./desktop/src/settings-store.mjs",
@@ -267,6 +270,8 @@
     "mobile"
   ],
   "scripts": {
+    "example:lingxi": "npm --prefix examples/lingxi run lab",
+    "test:lingxi": "npm --prefix examples/lingxi test",
     "example:x-omni": "node examples/x-omni/dev.mjs",
     "example:x-omni:webrtc": "node examples/x-omni/dev.mjs --webrtc",
     "example:x-omni:build": "vite build --config examples/x-omni/vite.config.mjs",

@@ -8,3 +8,5 @@ export function createAgentMemoryModule({ config, logger, conversationSync, clas
   })
   return { services: { agentMemory }, close: () => agentMemory.close() }
 }
+
+export { draftReply } from './confirmation.mjs'

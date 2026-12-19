@@ -1,0 +1,8 @@
+run/
+lib/
+runtime/
+weights/
+*.wav
+*.aix
+*.zip
+*invite.js

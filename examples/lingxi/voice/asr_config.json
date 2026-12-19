@@ -1,0 +1,9 @@
+{
+  "provider": "qwen3-asr-streaming",
+  "url": "http://127.0.0.1:18411",
+  "final_timeout_s": 15,
+  "port": 18411,
+  "gpu": 2,
+  "language": "Chinese",
+  "turn_final_timeout_s": 20
+}

@@ -1,0 +1,155 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {MobileDesk} from '../desk/mobile.mjs'
+
+async function setup(t){
+  let view,now=1000
+  const writes=[],requests=[]
+  const rows=Array.from({length:11},(_,i)=>({id:String(i),display:'desk'+i,name:'题目'+i,
+    updatedAt:30-i,status:{type:i?'idle':'active'},cwd:'/demo'}))
+  const api={
+    list:async()=>rows,
+    recent:async id=>[{role:'回复',round:0,status:'completed',text:id+'的最新回复。'+'文'.repeat(900)},
+      {role:'你',round:0,text:'当前问题'}, {role:'回复',round:1,text:'较早的回复'}],
+    progress:async()=>({status:'已完成',answer:'就绪'}),
+    status:async()=>({running:true,turnId:'turn'}),
+    send:async()=>writes.push('send'),stop:async()=>writes.push('stop')
+  }
+  const guide={summarize:async()=>'摘要',interpret:async s=>{requests.push(s);return {action:'unknown'}}}
+  const d=new MobileDesk({api,guide,publish:v=>view=v,now:()=>now,chat:()=>{},end:()=>d.close()})
+  const say=async text=>{now+=1200;d.speechStart();d.partial(text);await d.spoken(text);return view}
+  await d.open()
+  t.after(()=>{d.close();assert.deepEqual(writes,[]);assert.deepEqual(requests,[])})
+  return {say,d,view:()=>view}
+}
+test('standalone 回退 tolerates short ASR revisions and repeats, but only backs up once',async t=>{
+  const {d,say,view}=await setup(t)
+  for(const final of ['回退','回退。','回退呀！','回退耶。','会退音。','会退。','回推','回退…','回退，回退。']){
+    await say('第一个')
+    await say('查看详情')
+    const before=d.nonce
+    d.speechStart()
+    d.partial('回退。')
+    assert.equal(d.nonce,before)
+    assert.equal(view().title,'会话详情')
+    assert.equal(d.directed(final),true)
+    await d.spoken(final)
+    assert.ok(view().field.includes(final))
+    assert.equal(view().assist,'已返回')
+    assert.equal(view().title,'desk0')
+    assert.equal((await say('回退')).listMode,true)
+  }
+})
+test('a negative, quotation, or draft mentioning 回退 does not navigate',async t=>{
+  const {say,d}=await setup(t)
+  const first=await say('第一个')
+  for(const text of ['不会退。','我不会退','他说回退。','不要回退','可能会退','回推一下这个公式']){
+    const result=await say(text)
+    assert.equal(result.nonce,first.nonce)
+    if(text==='不会退。')assert.match(result.assist,/返回/)
+  }
+  const draft=await say('输入，回退。')
+  assert.equal(draft.draft.join(''),'回退。')
+  assert.match((await say('回退')).field,/未发送/)
+  assert.equal(d.pending,null)
+  assert.equal(d.current.id,'0')
+})
+test('back restores the exact list, message, page, and nested overlays without extra history',async t=>{
+  const {say,d}=await setup(t)
+  const list=await say('下一页')
+  const first=await say('第十个')
+  const second=await say('下一页')
+  assert.equal(d.page,1)
+  const details=await say('查看详情')
+  await say('帮助')
+  assert.equal((await say('回退一下')).title,details.title)
+  const restored=await say('回到刚刚页面')
+  assert.equal(restored.assist,'已返回')
+  assert.match(restored.field,/回到刚刚页面/)
+  assert.equal(d.page,1)
+  assert.deepEqual(restored.lines,second.lines)
+  assert.notEqual(restored.nonce,second.nonce)
+  assert.deepEqual((await say('回退一下，回到刚刚页面。')).lines,first.lines)
+  assert.deepEqual((await say('返回上一级')).entries,list.entries)
+  assert.equal((await say('回到刚才那个界面')).entries[0].num,'1')
+  assert.equal((await say('返回')).assist,'已在列表')
+})
+test('page controls remain separate and back works from filtered lists, summaries, progress and chat',async t=>{
+  const {say,d}=await setup(t)
+  const list=await say('只看空闲会话')
+  const first=await say('第二个')
+  assert.equal(first.title,'desk2')
+  await say('最后一页')
+  await say('上一页')
+  assert.equal(d.page,1)
+  await say('后退一步')
+  assert.equal(d.page,2)
+  const old=await say('上一轮')
+  await say('总结一下')
+  assert.deepEqual((await say('帮我返回一下')).lines,old.lines)
+  await say('查看进度')
+  assert.deepEqual((await say('回到上一个页面')).lines,old.lines)
+  await say('聊天')
+  assert.deepEqual((await say('退回去')).lines,old.lines)
+  assert.equal(d.inChat,false)
+  await say('换一个会话')
+  assert.deepEqual((await say('上一步')).lines,old.lines)
+  await say('返回')
+  await say('回退')
+  assert.deepEqual((await say('返回')).entries,list.entries)
+})
+test('back discards both kinds of confirmation and never replays a preview or write',async t=>{
+  const {d,say}=await setup(t)
+  await say('第一个')
+  const origin=await say('下一页')
+  const draft=await say('输入，回退一下，回到刚刚页面')
+  assert.equal(draft.draft.join(''),'回退一下，回到刚刚页面')
+  await say('追加，不要执行')
+  const cancelled=await say('回退一下')
+  assert.match(cancelled.field,/未发送/)
+  assert.deepEqual(cancelled.lines,origin.lines)
+  assert.equal(d.pending,null)
+  await say('确认发送')
+  const stop=await say('停止任务')
+  assert.match(stop.assist,/确认停止/)
+  assert.equal(d.pending.kind,'stop')
+  assert.match((await say('返回上一层')).field,/未停止/)
+  await say('确认停止')
+  assert.equal(d.pending,null)
+  assert.equal(d.page,1)
+  assert.ok(d.history.every(x=>!x.view.draftMode&&!x.view.nonce&&!x.state.pending))
+})
+test('partial and final feedback clear on the latest screen without moving, rearming or logging speech',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const {say,d,view}=await setup(t)
+  const origin=await say('第一个')
+  d.speechStart()
+  d.partial('回到刚刚')
+  assert.match(view().field,/识别中.*回到刚刚/)
+  assert.equal(d.nonce,origin.nonce)
+  await d.spoken('回到刚刚页面')
+  const list=view()
+  assert.equal(list.listMode,true)
+  t.mock.timers.tick(3000)
+  await say('开启字幕')
+  const ambient=await say('我去拿杯水')
+  t.mock.timers.tick(700)
+  assert.match(view().field,/你说.*我去拿杯水/)
+  assert.equal(ambient.nonce,list.nonce)
+  assert.equal(ambient.entries,list.entries)
+  t.mock.timers.tick(3000)
+  assert.match(view().field,/说编号/)
+  const hidden=await say('关闭字幕')
+  assert.equal(await say('嗯'),hidden)
+  assert.equal(await say('我去拿杯水'),hidden)
+  const locked=await say('安静阅读')
+  assert.equal(await say('开启字幕'),locked)
+  assert.equal(await say('回退一下'),locked)
+  await say('恢复语音')
+  await say('打开desk2')
+  d.close()
+  const last=view()
+  t.mock.timers.tick(5000)
+  assert.equal(view(),last)
+  assert.equal(d.history.length,0)
+})

@@ -1,0 +1,6 @@
+{
+  "source": "Rax Link 908789b with a0618fc voice settings",
+  "min_speech_s": 0.12, "min_silence_s": 0.45, "interrupt_s": 0.25,
+  "chunk_s": 2, "unfixed_chunk_num": 2, "unfixed_token_num": 5,
+  "model": "rax-qwen3.8-27b", "max_tokens": 512, "temperature": 0.3
+}

@@ -1,0 +1,27 @@
+{
+  "model": "MOSS-TTS-Realtime",
+  "base_url": "http://127.0.0.1:18412",
+  "voice": "vivian",
+  "language": "Chinese",
+  "instructions": "",
+  "seed": 0,
+  "sample_rate": 24000,
+  "startup_buffer_ms": 120,
+  "text_chunking": "incremental",
+  "reference_audio": {
+    "path": "voices/vivian-reference.wav",
+    "sha256": "f027658d2f16d61df382768c958e61b586eab7721c5a1297c6d831f460a619e5",
+    "text": "当然可以，想听什么类型的故事呢？我可以讲一个温暖的小故事，也可以讲一个有趣的冒险故事。你选一个，我慢慢讲给你听。"
+  },
+  "provider": "moss-realtime",
+  "request_timeout_s": 240,
+  "max_speech_steps": 1500,
+  "sampling": {
+    "temperature": 0.8,
+    "top_p": 0.6,
+    "top_k": 30,
+    "do_sample": true,
+    "repetition_penalty": 1.1,
+    "repetition_window": 50
+  }
+}

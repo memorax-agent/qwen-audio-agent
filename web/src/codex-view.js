@@ -1,8 +1,6 @@
 import { t } from './i18n.js'
 
-export function sessionTitle(session) {
-  return session.panes?.map(pane => pane.session).join(' / ') || session.name
-}
+export { sessionTitle } from '../../shared/codex-session-title.mjs'
 
 export function sessionStatus(status) {
   if (status?.activeFlags?.includes('waitingOnApproval')) return t('等待授权')

@@ -1,0 +1,14 @@
+{
+  "agentName": "灵犀语音",
+  "agentDesc": "全屏轻触一次，持续聆听。语音选择 Codex 会话、查看问答、核对并发送指令，也可以说聊天。说退出灵犀或离开页面停止收音。",
+  "pages": [
+    "pages/index/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "灵犀语音"
+  },
+  "permissions": [
+    "RECORD_AUDIO",
+    "INTERNET"
+  ]
+}

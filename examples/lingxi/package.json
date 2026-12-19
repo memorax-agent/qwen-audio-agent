@@ -1,0 +1,24 @@
+{
+  "name": "@qwen-audio-agent/lingxi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js desk/*.test.mjs",
+    "lab": "node desk/lab/server.mjs",
+    "desk": "node desk/start.mjs",
+    "build:glasses": "node build-glasses.mjs && aix check dist/Lingxi && aix pack dist/Lingxi -o dist/Lingxi.aix"
+  },
+  "dependencies": {
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm": "3.1.0",
+    "micromark-extension-gfm": "3.0.0",
+    "qwen-audio-agent": "file:../..",
+    "tweetnacl": "1.0.3",
+    "ws": "8.19.0"
+  },
+  "devDependencies": {
+    "@yodaos-pkg/aix-cli": "1.0.0",
+    "@yodaos-pkg/ink": "0.22.0"
+  }
+}
