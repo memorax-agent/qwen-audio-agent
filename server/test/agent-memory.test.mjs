@@ -534,6 +534,25 @@ test('Live rules skip classification for clear tasks and deduplicate equivalent 
   await runtime.close()
 })
 
+test('a confirmation after cancellation requests a fresh draft and fresh consent', async t => {
+  const provider = mock()
+  const runtime = new MemoryRuntime({ provider })
+  t.after(() => runtime.close())
+  const { input } = open(runtime)
+  const confirm = { action: 'confirm' }
+  await input('记一下我想坐靠窗', { action: 'remember', content: '坐靠窗' })
+  await input('算了', { action: 'cancel' })
+  const result = await input('确认保存', confirm)
+  assert.equal(result.status, 'clarify')
+  assert.equal(result.reason, 'missing_draft')
+  assert.match(result.message, /重新调用 remember.*复述.*确认/u)
+  const next = await input('改成靠过道', { action: 'remember', content: '坐靠过道' })
+  assert.equal(next.status, 'confirm_required')
+  assert.deepEqual(await provider.search(ctx, '靠过道'), [])
+  assert.equal((await input('对', confirm)).status, 'completed')
+  assert.deepEqual((await provider.search(ctx, '靠过道')).map(m => m.content), ['坐靠过道'])
+})
+
 test('Realtime accepts contextual drafts before ASR and waits for explicit consent before writing', async t => {
   const provider = mock()
   const runtime = new MemoryRuntime({ provider })

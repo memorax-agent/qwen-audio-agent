@@ -156,7 +156,14 @@ export class MemorySession {
       }
       if (approval) {
         const draft = this.pending
-        if (!draft || turnId === draft.turnId) return clarify
+        if (!draft) {
+          return {
+            status: 'clarify',
+            reason: 'missing_draft',
+            message: '当前没有有效待确认草稿，请根据最近对话重新调用 remember 创建最新草稿，复述后再请用户确认。',
+          }
+        }
+        if (turnId === draft.turnId) return clarify
         const reply = draftReply(draft, text)
         if (reply?.action === 'clarify') {
           return { ...this.preview(), message: '仅听到附和，尚未执行。请用户明确确认。' }

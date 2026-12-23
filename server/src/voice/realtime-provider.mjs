@@ -671,9 +671,9 @@ export class RealtimeFrontend {
   }
 
   // Unvoiced results still continue the response that made the calls.
-  continueToolResults(context = {}) {
+  continueToolResults(context = {}, shouldCreate) {
     if (!this.capabilities.toolOutputsBeforeResponse) return Promise.resolve({ skipped: true })
-    return this.ensureResponse(context, { afterToolResults: true })
+    return this.ensureResponse(context, { afterToolResults: true, shouldCreate })
   }
 
   sendFunctionOutput(callId, output, context = {}, {

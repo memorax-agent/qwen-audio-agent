@@ -465,6 +465,7 @@ export function createRealtimeSessionRuntime({
     getFrontend: () => realtimeSession.frontend,
     getTurnId: () => turns.committedTurnId,
     getTurnGeneration: () => turns.committedTurnGeneration,
+    isUserSpeaking: () => turns.userSpeaking,
     isUserTurnSinceBoundary: context => turns.isUserTurnSinceBoundary(context),
     userTurnBeganAfter: (laterId, turnId) => turns.beganAfterTurn(laterId, turnId),
     answersRequest,

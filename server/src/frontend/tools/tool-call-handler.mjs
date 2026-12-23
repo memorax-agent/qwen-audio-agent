@@ -89,6 +89,7 @@ export class ToolCallHandler {
     getFrontend,
     getTurnId,
     getTurnGeneration,
+    isUserSpeaking = () => false,
     isUserTurnSinceBoundary = () => false,
     userTurnBeganAfter = () => false,
     answersRequest = () => true,
@@ -123,6 +124,7 @@ export class ToolCallHandler {
     this.getFrontend = getFrontend
     this.getTurnId = getTurnId
     this.getTurnGeneration = getTurnGeneration
+    this.isUserSpeaking = isUserSpeaking
     this.isUserTurnSinceBoundary = isUserTurnSinceBoundary
     this.userTurnBeganAfter = userTurnBeganAfter
     this.answersRequest = answersRequest
@@ -309,6 +311,12 @@ export class ToolCallHandler {
       && this.userTurnBeganAfter(taskTurnId, turnId))
   }
 
+  canRespondToTool(turnId, generation) {
+    // Speech starts before the next turn is committed. Still close the call,
+    // but don't start a reply to the previous turn during that gap.
+    return !this.isUserSpeaking() && !this.isStale(turnId, generation)
+  }
+
   async sendOutput(callId, output, turnId, taskId, options) {
     const {
       responseContext,
@@ -330,13 +338,15 @@ export class ToolCallHandler {
           return Boolean(current && !isTaskTerminal(current.status))
         }
       : () => true
-    const toolTurnKey = this.toolTurnKey(turnId, batch?.turnGeneration ?? this.getTurnGeneration())
+    const generation = batch?.turnGeneration ?? debug?.turnGeneration ?? this.getTurnGeneration()
+    const toolTurnKey = this.toolTurnKey(turnId, generation)
     const mayRespond = () => isCurrent() && (
       !this.stoppedToolTurns.has(toolTurnKey)
       || this.stoppedToolTurns.get(toolTurnKey) === (debug?.responseId || callId)
     )
+    if (!this.canRespondToTool(turnId, generation)) frontendOptions.createResponse = false
     if (batch) batch.responseGuards.push(mayRespond)
-    else frontendOptions.shouldRespond = mayRespond
+    else frontendOptions.shouldRespond = () => this.canRespondToTool(turnId, generation) && mayRespond()
     if (batch && frontendOptions.createResponse !== false) {
       // Return every result first. One response may contain several concurrent
       // calls, including a mix of built-in and external tools.
@@ -479,7 +489,7 @@ export class ToolCallHandler {
     if (
       batch.suppressResponse || !batch.responseRequested
       || (batch.sourceHasSpeech && !batch.requiresResultSummary)
-      || this.isStale(batch.turnId, batch.turnGeneration)
+      || !this.canRespondToTool(batch.turnId, batch.turnGeneration)
     ) return this.continueToolResults(continuation)
     const instructions = [...batch.responseInstructions]
     if (batch.requiresResultSummary && instructions.length) {
@@ -500,7 +510,7 @@ export class ToolCallHandler {
         },
         {
           afterToolResults: true,
-          shouldCreate: () => !this.isStale(batch.turnId, batch.turnGeneration)
+          shouldCreate: () => this.canRespondToTool(batch.turnId, batch.turnGeneration)
             && (!batch.responseGuards.length || batch.responseGuards.some(check => check())),
           ...(instructions.length || batch.disableTools ? {
             response: {
@@ -519,7 +529,8 @@ export class ToolCallHandler {
 
   // Continues a response the service resumes only after its tool results.
   async continueToolResults(context) {
-    await this.getFrontend()?.continueToolResults?.(context)
+    await this.getFrontend()?.continueToolResults?.(context,
+      () => this.canRespondToTool(context.turnId, context.turnGeneration))
   }
 
   async closeStaleCall(callId, turnId, { responseId = '', turnGeneration } = {}) {
@@ -606,6 +617,7 @@ export class ToolCallHandler {
     const debug = {
       callId,
       turnId,
+      turnGeneration: generation,
       responseId,
       name: toolName,
       surface: debugSurface(toolName),

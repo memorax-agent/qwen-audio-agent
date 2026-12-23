@@ -1881,6 +1881,38 @@ test('Qwen Live memory delegates before ASR completes, bypassing an unavailable 
   assert.equal(f.nativeUpdates.length, turns)
 })
 
+test('new speech blocks tool replies before the next turn commits, including already queued replies', async t => {
+  const h = harness(t)
+  const f = await h.connect()
+  const replies = []
+  f.ensureResponse = async (_, options) => { replies.push(options) }
+  speak(f, 'first', '现在几点了')
+  const call = id => {
+    f.emit({ type: 'response.created', response: { id } })
+    f.emit({ type: 'response.function_call_arguments.done', response_id: id,
+      name: 'get_current_time', call_id: id, arguments: '{}' })
+    f.emit({ type: 'response.done', response: { id, status: 'completed' } })
+  }
+  call('queued')
+  await until(() => replies.length === 1)
+  assert.equal(replies[0].shouldCreate(), true)
+
+  const ack = Promise.withResolvers()
+  const send = f.sendFunctionOutput.bind(f)
+  f.sendFunctionOutput = async (...args) => {
+    await send(...args)
+    await ack.promise
+  }
+  call('waiting-for-output')
+  await until(() => f.outputs.length === 2)
+  f.emit({ type: 'input_audio_buffer.speech_started', item_id: 'correction' })
+  ack.resolve()
+  await tick()
+  assert.equal(f.outputs[1].settings.createResponse, false)
+  assert.equal(replies[0].shouldCreate(), false)
+  assert.equal(replies.length, 1)
+})
+
 test('Realtime loads opening preferences and only searches when the model calls agent_memory', async t => {
   const { MemoryRuntime } = await import('../src/agent-memory/runtime.mjs')
   const { MockMemoryProvider } = await import('../src/agent-memory/providers/mock/provider.mjs')
