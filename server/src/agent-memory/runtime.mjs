@@ -6,10 +6,11 @@ import { MemorySession } from './session.mjs'
 import { memoryContext } from './context.mjs'
 
 export class MemoryRuntime {
-  constructor({ provider, autoIngest = false, conversationSync, logger, classify }) {
+  constructor({ provider, autoIngest = false, conversationSync, logger, classify, recallLog }) {
     this.router = new MemoryRouter(classify, logger)
     this.provider = assertMemoryProvider(provider, { autoIngest })
     this.logger = logger
+    this.recallLog = recallLog
     this.ingest = autoIngest ? new MemoryIngest({ provider, conversationSync, logger }) : null
     this.sessions = new Set()
     this.writes = new Set()
@@ -50,16 +51,20 @@ export class MemoryRuntime {
     return pending
   }
 
-  async prepareWorkContext({ objective }, { ownerId, sessionId, signal }) {
+  async prepareWorkContext({ objective }, { ownerId, sessionId, turnId, signal }) {
     const controller = new AbortController()
     this.workQueries.set(controller, ownerId)
     const ctx = { userId: ownerId, sessionId, requestId: randomUUID(),
       signal: AbortSignal.any([signal, controller.signal, AbortSignal.timeout(1200)].filter(Boolean)) }
+    const finish = this.recallLog?.start(ctx, 'work', { query: objective, turnId })
     try {
       const matches = await this.search(ctx, objective, 3)
       ctx.signal.throwIfAborted()
-      return memoryContext(matches)
+      const content = memoryContext(matches)
+      finish?.('ok', matches, content)
+      return content
     } catch {
+      finish?.(ctx.signal.aborted ? 'cancelled' : 'unavailable', null, null)
       signal?.throwIfAborted()
       if (!controller.signal.aborted) this.logger?.warn('agent_memory.task_recall_unavailable')
       return ''
@@ -73,5 +78,6 @@ export class MemoryRuntime {
     for (const session of this.sessions) session.close()
     await Promise.allSettled([...this.writes, ...(this.ingest?.active || [])])
     await this.provider.close?.()
+    await this.recallLog?.close()
   }
 }

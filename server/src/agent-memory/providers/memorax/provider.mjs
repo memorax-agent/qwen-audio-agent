@@ -37,20 +37,26 @@ export class MemoraxProvider {
 
   async search(ctx, query, { limit = 5, tokenLimit, opening = false } = {}) {
     if (!ctx.userId?.trim()) throw new Error('Missing memory owner')
+    if (ctx.recall) ctx.recall.query = query
     let result
     try {
       const params = { user_id: ctx.userId, query, top_k: Math.min(50, limit) }
       if (this.client.preview) {
         if (tokenLimit != null) params.token_limit = tokenLimit
         result = await this.client.request(ctx, 'search', params)
-        return previewResults(result, ctx.userId, opening)
+        const items = previewResults(result, ctx.userId, opening)
+        if (ctx.recall) ctx.recall.raw = { memories: result.memories, rendered_memories: result.rendered_memories }
+        return items
       }
       result = await this.client.request(ctx, 'search', {
         ...params,
         mode: 'fast', output_mode: 'facts', sources: ['dialogue'],
       })
       if (result.status !== 'completed' || !Array.isArray(result.data)) throw new Error('Search unavailable')
-      return result.data.slice(0, limit).map(hit => memory(hit, ctx.userId))
+      const hits = result.data.slice(0, limit)
+      const items = hits.map(hit => memory(hit, ctx.userId))
+      if (ctx.recall) ctx.recall.raw = hits
+      return items
     } catch (error) {
       const status = result ? 'invalid_response' : failureStatus(error)
       if (status !== 'aborted') this.logger?.warn('agent_memory.memorax_search_failed', { status })

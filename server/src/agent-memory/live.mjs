@@ -78,13 +78,21 @@ export class LiveMemory {
       op = groundedOperation(op, text, session.pending, this.prior)
       fields.action = op.action
     }
-    const operation = session.handleOperation(op, { turnId, isCurrent: current })
+    let recordOutput
+    const operation = session.handleOperation(op, {
+      turnId, isCurrent: current, callId: event.delegationId,
+      observeOutput: write => { recordOutput = write },
+    })
     const epoch = session.epoch
     const output = await operation
     const valid = () => current() && output.status !== 'cancelled'
       && (output.status === 'completed' || output.status === 'accepted' || session.epoch === epoch)
-    if (!valid()) return ignored
+    if (!valid()) {
+      recordOutput?.(null)
+      return ignored
+    }
     const content = receipt(output)
+    recordOutput?.(content)
     if (deliver && output.status === 'confirm_required') {
       session.pending.delivery = { deliver, event: { delegationId: event.delegationId } }
     }

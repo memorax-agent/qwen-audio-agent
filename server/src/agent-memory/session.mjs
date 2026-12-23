@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { draftReply } from './confirmation.mjs'
-import { candidateGuidance, evidence } from './context.mjs'
+import { candidateGuidance, evidence, memoryContext } from './context.mjs'
 import { memoryStatus } from './feedback.mjs'
 import { LiveMemory } from './live.mjs'
 import { memoryToolSource, validOperation } from './tools.mjs'
@@ -30,16 +30,29 @@ export class MemorySession {
     if (this.closed || this.snapshot) return
     this.loading?.abort()
     const controller = this.loading = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 1500)
+    let abortStatus = 'cancelled'
+    const timeout = setTimeout(() => {
+      abortStatus = 'timeout'
+      controller.abort()
+    }, 1500)
+    const ctx = this.context(controller.signal)
+    const finish = this.runtime.recallLog?.start(ctx, 'opening')
     try {
       const items = await Promise.race([
-        this.runtime.provider.loadContext(this.context(controller.signal)),
+        this.runtime.provider.loadContext(ctx),
         new Promise(resolve => controller.signal.addEventListener('abort', () => resolve([]), { once: true })),
       ])
-      if (!controller.signal.aborted) this.snapshot = items.slice(0, 5)
+      if (!controller.signal.aborted) {
+        this.snapshot = items.slice(0, 5)
+        finish?.('ok', items, memoryContext(this.snapshot))
+      }
     } catch {
-      if (!controller.signal.aborted) this.runtime.logger?.warn('agent_memory.open_unavailable')
+      if (!controller.signal.aborted) {
+        finish?.('unavailable', null, null)
+        this.runtime.logger?.warn('agent_memory.open_unavailable')
+      }
     } finally {
+      if (controller.signal.aborted) finish?.(abortStatus, null, null)
       clearTimeout(timeout)
       if (this.loading === controller) this.loading = null
     }
@@ -106,9 +119,9 @@ export class MemorySession {
     return this.live.intercept(event, context, deliver)
   }
 
-  async handleTool(op, { turnId, isCurrent = () => true }) {
+  async handleTool(op, { turnId, isCurrent = () => true, callId, observeOutput }) {
     if (turnId && turnId !== this.turnId && op?.action !== 'search') return stale
-    const operation = this.handleOperation(op, { turnId, isCurrent })
+    const operation = this.handleOperation(op, { turnId, isCurrent, callId, observeOutput })
     const epoch = this.epoch
     const output = await operation
     if (!this.closed && epoch === this.epoch && isCurrent()) {
@@ -118,24 +131,32 @@ export class MemorySession {
     return output
   }
 
-  async handleOperation(op, { turnId, isCurrent = () => true }) {
+  async handleOperation(op, { turnId, isCurrent = () => true, callId, observeOutput }) {
     if (this.closed || !isCurrent()) return stale
     if (!validOperation(op)) return clarify
     this.interrupt()
     const epoch = this.epoch
     const current = () => epoch === this.epoch && !this.closed && isCurrent()
     const { action, query, content } = op
-    try {
-      if (action === 'search') {
-        this.pending = null
-        const controller = this.query = new AbortController()
-        const items = await this.runtime.search(this.context(controller.signal), query)
-        if (!current()) return stale
-        if (items.some(item => item.metadata?.candidate)) {
-          return { status: 'candidates', message: candidateGuidance, items: evidence(items) }
-        }
-        return { status: items.length ? 'found' : 'not_found', items: evidence(items) }
+    if (action === 'search') {
+      this.pending = null
+      const controller = this.query = new AbortController()
+      const ctx = this.context(controller.signal)
+      const finish = this.runtime.recallLog?.start(ctx, 'search', { query, turnId, callId })
+      let items, output
+      try {
+        items = await this.runtime.search(ctx, query)
+        if (!current()) output = stale
+        else if (items.some(item => item.metadata?.candidate)) {
+          output = { status: 'candidates', message: candidateGuidance, items: evidence(items) }
+        } else output = { status: items.length ? 'found' : 'not_found', items: evidence(items) }
+      } catch {
+        output = current() ? { status: 'unavailable', message: '记忆服务暂时无法确认结果。' } : stale
       }
+      finish?.(output.status, items, output, observeOutput)
+      return output
+    }
+    try {
       // A delegation can arrive before ASR. Never borrow another turn's "yes".
       if (!turnId) return clarify
       if (['skip', 'forget'].includes(action) || this.pending?.action === 'forget') {

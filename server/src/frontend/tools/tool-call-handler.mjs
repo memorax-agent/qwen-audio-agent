@@ -203,6 +203,8 @@ export class ToolCallHandler {
       output = await source.execute(tool.name, args, {
         ...this.externalToolContext,
         turnId: context.turnId,
+        callId: context.callId,
+        observeOutput: listener => { context.onProjectedOutput = listener },
         isCurrent: () => !this.isStale(context.turnId, context.turnGeneration),
       })
     } catch {
@@ -236,8 +238,10 @@ export class ToolCallHandler {
     // Close the tool call, but don't start speech for an interrupted lookup.
     const cancelled = tool.policy?.responseOnCancellation === 'none' && output?.status === 'cancelled'
     const silent = tool.policy?.responseOnSuccess === 'none' && output?.error !== true && output?.isError !== true
-    await this.sendOutput(context.callId, output, context.turnId, null,
-      cancelled || tool.policy?.responseOnSuccess === 'none' ? { createResponse: !cancelled && !silent } : undefined)
+    await this.sendOutput(context.callId, output, context.turnId, null, {
+      onProjectedOutput: context.onProjectedOutput,
+      ...(cancelled || tool.policy?.responseOnSuccess === 'none' ? { createResponse: !cancelled && !silent } : {}),
+    })
     return { handled: true, executed: true, value: output }
   }
 
@@ -320,6 +324,7 @@ export class ToolCallHandler {
   async sendOutput(callId, output, turnId, taskId, options) {
     const {
       responseContext,
+      onProjectedOutput,
       ...frontendOptions
     } = options || {}
     const tool = this.activeToolEntries.get(callId)
@@ -388,6 +393,11 @@ export class ToolCallHandler {
         )
     const projectedOutput = this.turnCitations?.project(turnId, safeOutput)
       || safeOutput
+    try {
+      onProjectedOutput?.(projectedOutput)
+    } catch {
+      // Observers must never affect delivery.
+    }
     if (debug) {
       this.emitToolCallDebug({
         ...debug,
