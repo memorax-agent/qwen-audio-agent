@@ -40,11 +40,12 @@ export class MemoraxProvider {
     if (ctx.recall) ctx.recall.query = query
     let result
     try {
-      const params = { user_id: ctx.userId, query, top_k: Math.min(50, limit) }
+      const userId = this.client.ownerId(ctx.userId)
+      const params = { user_id: userId, query, top_k: Math.min(50, limit) }
       if (this.client.preview) {
         if (tokenLimit != null) params.token_limit = tokenLimit
         result = await this.client.request(ctx, 'search', params)
-        const items = previewResults(result, ctx.userId, opening)
+        const items = previewResults(result, userId, opening)
         if (ctx.recall) ctx.recall.raw = { memories: result.memories, rendered_memories: result.rendered_memories }
         return items
       }
@@ -54,7 +55,7 @@ export class MemoraxProvider {
       })
       if (result.status !== 'completed' || !Array.isArray(result.data)) throw new Error('Search unavailable')
       const hits = result.data.slice(0, limit)
-      const items = hits.map(hit => memory(hit, ctx.userId))
+      const items = hits.map(hit => memory(hit, userId))
       if (ctx.recall) ctx.recall.raw = hits
       return items
     } catch (error) {
@@ -68,7 +69,7 @@ export class MemoraxProvider {
     if (!ctx.userId?.trim()) return { ok: false, error: 'missing_user_id' }
     if (this.shutdown.signal.aborted) return { ok: false, error: 'closed' }
     try {
-      const result = await this.client.write(ctx, path, { ...body, user_id: ctx.userId })
+      const result = await this.client.write(ctx, path, { ...body, user_id: this.client.ownerId(ctx.userId) })
       if (this.client.preview && path === 'add') {
         if (result.status !== 'accepted') return previewResult(result, this.logger)
         this.track(ctx, result)
@@ -114,6 +115,7 @@ export class MemoraxProvider {
   async close() {
     this.shutdown.abort()
     await Promise.allSettled(this.polls)
+    await this.client.close()
   }
 
   async add(ctx, messages) {

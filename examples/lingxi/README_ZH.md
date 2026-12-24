@@ -40,6 +40,9 @@ npm run lab
 - 真机使用 npm run desk。设置 LINGXI_DESK_ENDPOINT 为设备可达的受保护 WebSocket 地址，默认连接 ws://127.0.0.1:18779/desk。服务仅监听本机，端口可用 LINGXI_DESK_PORT 覆盖。QWEN_AUDIO_CODEX_SOCKET 和 QWEN_AUDIO_CODEX_PANE_SOCKET 指向宿主机的可信 Unix 套接字，默认值为父目录下的 codex.sock 和 panes.sock。
 - 首次生成 run/desk/invite.js 后运行 npm run build:glasses。可设置 LINGXI_INVITE_FILE 使用另一份服务端生成的邀请。将 dist/Lingxi.aix 私下安装并按提示读出 run/desk/live/pin 内的一次性配对码。私钥、配对记录、邀请和打包产物均须保密。持久保留 run/desk 可以延续配对。
 - 默认 AGENT_MEMORY_PROVIDER=off。为网关和配对服务同时注入 [环境配置](.env.example)，使用相同的个人账号、协议和已有 MemoraX 服务。只在明确确认后提交，后台受理和最终保存分别显示。服务端是否支持删除取决于部署版本。关闭开关并重启可停用接入，已保存的数据由 MemoraX 管理。
+- 多套个人网关共用一个 MemoraX 项目时，为每套部署生成独立的 `MEMORAX_NAMESPACE`（1 到 48 个英文字母、数字或连字符）。手机网关和配对服务必须使用同一值，轮换密钥时也要保留。留空会沿用原始账号名，修改后会切换到另一组记忆。此前的数据不会自动迁移。
+- 使用 HTTPS 地址。仅在服务方通过上一级域名的 TLS 网关托管虚拟主机时设置 `MEMORAX_TLS_SERVERNAME`。例如网关为 `gateway.example.org`，服务地址为 `https://voice.gateway.example.org`。客户端验证网关证书，保留原始 HTTP 主机名，拒绝重定向。
+- 保持 `AGENT_MEMORY_AUTO_INGEST=false` 可关闭自动写入对话。网关仍可能为加载偏好、回答记忆问题或准备任务上下文而向服务发送查询。
 
 ## 验证与限制
 

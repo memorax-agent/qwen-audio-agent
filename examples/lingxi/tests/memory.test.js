@@ -162,6 +162,36 @@ test('Preview acknowledges once, polls under the same owner and reports unsuppor
   ])
 })
 
+test('phone and glasses share a scoped owner without sharing the lab or another gateway',async t=>{
+  const owners=[]
+  const server=createServer(async(req,res)=>{
+    let data=''
+    for await(const part of req)data+=part
+    const {user_id}=JSON.parse(data)
+    owners.push(user_id)
+    res.setHeader('content-type','application/json')
+    const memories=user_id==='site-1_user_personal'?
+      [{type:'summary',id:'one',content:'雨伞在车里',user_id}]:[]
+    res.end(JSON.stringify({success:true,data:{status:'complete',memories}}))
+  })
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(()=>server.close())
+  const env={AGENT_MEMORY_PROVIDER:'memorax',MEMORAX_API_MODE:'preview',MEMORAX_NAMESPACE:'site-1',
+    MEMORAX_BASE_URL:'http://127.0.0.1:'+server.address().port,MEMORAX_API_KEY:randomUUID()}
+  const gateway=createAgentMemoryModule({config:{agentMemoryProvider:'memorax',memoraxApiMode:'preview',
+    memoraxBaseUrl:env.MEMORAX_BASE_URL,memoraxApiKey:env.MEMORAX_API_KEY,memoraxNamespace:env.MEMORAX_NAMESPACE}})
+  t.after(()=>gateway.close())
+  const ctx={userId:'user_personal',sessionId:randomUUID(),requestId:randomUUID()}
+  const [item]=await gateway.services.agentMemory.search(ctx,'雨伞')
+  assert.equal(item.content,'雨伞在车里')
+  const query=a=>a.say('searchMemory','伞放哪了','雨伞')
+  assert.equal((await query(speaker(t,{env}))).note,item.content)
+  assert.equal((await query(speaker(t,{env:{...env,MEMORAX_NAMESPACE:'site-2'}}))).code,'memoryMissing')
+  assert.equal((await query(speaker(t,{lab:true,env}))).code,'memoryMissing')
+  assert.deepEqual(owners,['site-1_user_personal','site-1_user_personal','site-2_user_personal'])
+})
+
 test('a stalled memory server does not produce an invented answer or a false not-found',async t=>{
   const server=createServer(()=>{})
   server.listen(0,'127.0.0.1')

@@ -18,6 +18,7 @@ export function createVoiceMemory({lab=false,env=process.env,now=Date.now}={}){
   if(!lab&&env.QWEN_AUDIO_AGENT_IDENTITY_MODE==='browser')throw Error('Paired memory requires a personal gateway')
   const config={agentMemoryProvider:mode,agentMemoryAutoIngest:false,...(lab?{}:{
     memoraxBaseUrl:env.MEMORAX_BASE_URL,memoraxApiKey:env.MEMORAX_API_KEY,
+    memoraxTlsServername:env.MEMORAX_TLS_SERVERNAME?.trim(),memoraxNamespace:env.MEMORAX_NAMESPACE?.trim(),
     memoraxApiMode:env.MEMORAX_API_MODE||'default',memoraxPlatform:env.MEMORAX_PLATFORM||'memory'
   })}
   const module=createAgentMemoryModule({config})
