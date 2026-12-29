@@ -12,6 +12,7 @@ const INPUT_CLOCK_JITTER_MS = 50
 const SILENT_AUDIO = Buffer.alloc(16000 * 2 * AUDIO_CLOCK_MS / 1000).toString('base64')
 const MAX_DELEGATIONS = 1024
 const MAX_CONTROL_IDS = 4096
+const MAX_TRAILING_SILENCE_FRAMES = 2
 const UPDATE_TYPES = Object.freeze({
   progress: 'session.thinking.append',
   // Questions are material to present, not session instructions. The task
@@ -79,7 +80,7 @@ function pcmHasSpeech(delta) {
 // transcript/playback UI; they never acknowledge delivery of a task result.
 export function createQwenLiveProtocol({
   emit, send, connectionId = id('connection'), inputIdleMs = 2000,
-  outputIdleMs = 1500, inputSegmentGapMs = 1200,
+  outputIdleMs = 0, inputSegmentGapMs = 1200,
 } = {}) {
   let sessionId = ''
   let input = null
@@ -147,7 +148,7 @@ export function createQwenLiveProtocol({
     if (output) return output
     // In duplex mode assistant speech can overlap an unfinished user input.
     // Only the input timeline/idle boundary may finalize that transcript.
-    output = { id: id('voice'), text: '' }
+    output = { id: id('voice'), text: '', trailingSilence: 0 }
     events.push({ type: 'response.created', response_id: output.id, response: { id: output.id, status: 'in_progress' }, ...PLAYBACK })
     return output
   }
@@ -294,6 +295,7 @@ export function createQwenLiveProtocol({
           if (input && Number.isFinite(startMs) && Number.isFinite(input.endMs)
             && startMs - input.endMs > inputSegmentGapMs) finishInput(events)
           if (!input) {
+            if (output) finishOutput(events)
             input = { id: id('input'), text: '', startMs, endMs }
             // Late ASR is not an acoustic interruption / buffer-clear signal.
             events.push({ type: 'conversation.item.input_audio_transcription.started', item_id: input.id })
@@ -315,8 +317,12 @@ export function createQwenLiveProtocol({
         }
         case 'session.output_audio.delta': {
           const speech = pcmHasSpeech(event.delta)
-          if (!speech && !output) return []
+          if (!speech) {
+            if (!output || output.trailingSilence >= MAX_TRAILING_SILENCE_FRAMES) return []
+            output.trailingSilence += 1
+          }
           const response = ensureOutput(events)
+          if (speech) response.trailingSilence = 0
           events.push({ type: 'response.output_audio.delta', response_id: response.id, delta: event.delta || '' })
           if (speech) armOutput()
           return events
@@ -382,9 +388,11 @@ export function createQwenLiveProtocol({
       const content = (Array.isArray(item.content) ? item.content : [])
         .filter(part => part?.type === 'input_text' && typeof part.text === 'string')
         .map(part => part.text).filter(Boolean).join('\n')
-      return content ? { type: 'session.item.create', item: {
+      if (!content) return null
+      if (output && typeof emit === 'function') idleEvent(OUTPUT_IDLE, outputGeneration)
+      return { type: 'session.item.create', item: {
         type: 'message', role: 'user', content: [{ type: 'input_text', text: content }],
-      } } : null
+      } }
     },
     responseCreate: () => null,
     correlateResponseCreate: payload => payload,

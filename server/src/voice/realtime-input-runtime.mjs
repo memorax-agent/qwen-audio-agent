@@ -113,8 +113,15 @@ export class RealtimeInputRuntime {
     return true
   }
 
+  #isContinuousDuplex() {
+    const capabilities = this.getFrontend()?.capabilities
+    return Boolean(capabilities?.concurrentVoicePlayback && capabilities?.nativeDelegation)
+  }
+
   #startSpeech(event) {
-    const started = this.turns.beginVoice(event.item_id)
+    const started = this.turns.beginVoice(event.item_id, {
+      continuous: this.#isContinuousDuplex(),
+    })
     if (!started.accepted) return
     this.clearResponseCandidate()
     this.onInputStarted(started.context)
@@ -149,7 +156,9 @@ export class RealtimeInputRuntime {
   }
 
   #startTranscript(event) {
-    const started = this.turns.beginVoice(event.item_id)
+    const started = this.turns.beginVoice(event.item_id, {
+      continuous: this.#isContinuousDuplex(),
+    })
     if (!started.accepted) return
     this.onInputStarted(started.context)
     // Some providers deliver transcription without a VAD start. Associate
@@ -313,7 +322,9 @@ export class RealtimeInputRuntime {
     const {
       context: inputContext,
       supersededVoiceTurn,
-    } = this.turns.beginManual(inputTurnId)
+    } = this.turns.beginManual(inputTurnId, {
+      continuous: this.#isContinuousDuplex(),
+    })
     this.clearResponseCandidate()
     this.announcementWindow.beginTurn(inputTurnId)
     this.announcementWindow.endSpeech()

@@ -144,3 +144,35 @@ test('interrupt and close advance the stale-event boundary', () => {
   assert.equal(turns.isInputInvalid('item-1'), false)
   assert.equal(turns.committedTurnGeneration, 3)
 })
+
+test('continuous duplex mode keeps turnId unique while pinning turnGeneration until an explicit boundary', () => {
+  const turns = state()
+  const first = turns.beginVoice('item-1', { continuous: true }).context
+  turns.commit(first)
+  turns.endSpeech()
+  turns.noteRequest('req-1')
+  const second = turns.beginVoice('item-2', { continuous: true }).context
+  turns.commit(second)
+  turns.endSpeech()
+
+  assert.notEqual(first.turnId, second.turnId)
+  assert.equal(first.turnGeneration, 1)
+  assert.equal(second.turnGeneration, 1)
+  assert.equal(turns.isStale(first), false)
+  assert.equal(turns.isUserTurnSinceBoundary(first), true)
+  assert.equal(turns.isUserTurnSinceBoundary(second), true)
+  assert.equal(turns.beganAfterTurn(second.turnId, first.turnId), true)
+  assert.equal(turns.beganAfterRequest(first.turnId, 'req-1'), false)
+  assert.equal(turns.beganAfterRequest(second.turnId, 'req-1'), true)
+
+  turns.advanceBoundary()
+  assert.equal(turns.isStale(first), true)
+  assert.equal(turns.isStale(second), true)
+  assert.equal(turns.isUserTurnSinceBoundary(first), false)
+
+  const afterBoundary = turns.beginVoice('item-3', { continuous: true }).context
+  turns.commit(afterBoundary)
+  assert.equal(turns.isStale(afterBoundary), false)
+  assert.equal(turns.isUserTurnSinceBoundary(afterBoundary), true)
+  assert.ok(afterBoundary.turnGeneration > first.turnGeneration)
+})

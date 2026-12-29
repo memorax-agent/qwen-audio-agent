@@ -19,6 +19,7 @@ import { GatewayClient } from '../../../shared/gateway/client-sdk.mjs'
 import { gatewayReferenceClientCapabilities } from '../../../shared/gateway/client-profiles.mjs'
 import {
   audioSchedulingLeadSeconds,
+  createPcmFrameAggregator,
   createPcmPlaybackQueue,
   createRealtimeAudioSendController,
   createStreamingResampler,
@@ -675,6 +676,9 @@ export default function useRealtimeVoice({
     if (!playback.queue) {
       playback.queue = createPcmPlaybackQueue({
         remote: buffersPlayback(gatewayTransportIsRemote(), pacedOutputAudioRef.current),
+        ...(pacedOutputAudioRef.current
+          ? { initialBufferSeconds: 0.3, resumeBufferSeconds: 0.24, bufferTimeoutMs: 220 }
+          : {}),
         onFlush: items => items.forEach(scheduleAudioItem),
         onUnderrun: id => playbackDiagnosticsRef.current.underrun(id),
       })
@@ -992,6 +996,7 @@ export default function useRealtimeVoice({
         })
         const wakeWordResampler = createStreamingResampler()
         const inputResampler = createStreamingResampler()
+        const inputFramer = createPcmFrameAggregator()
         let inputResamplerSocket = null
         let inputAudioSender = null
         let source
@@ -1011,6 +1016,7 @@ export default function useRealtimeVoice({
               )
               if (wakeWordOnlyRef.current) {
                 inputResampler.reset()
+                inputFramer.reset()
                 inputResamplerSocket = null
                 inputAudioSender?.reset()
                 inputAudioSender = null
@@ -1022,6 +1028,7 @@ export default function useRealtimeVoice({
               const socket = socketRef.current
               if (socket?.readyState !== WebSocket.OPEN) {
                 inputResampler.reset()
+                inputFramer.reset()
                 inputResamplerSocket = null
                 inputAudioSender?.reset()
                 inputAudioSender = null
@@ -1029,6 +1036,7 @@ export default function useRealtimeVoice({
               }
               if (socket !== inputResamplerSocket) {
                 inputResampler.reset()
+                inputFramer.reset()
                 inputResamplerSocket = socket
                 inputAudioSender = createRealtimeAudioSendController({
                   send: event => socket.send(event),
@@ -1041,10 +1049,13 @@ export default function useRealtimeVoice({
                 inputSampleRate.current,
               )
               if (audio.length) {
-                inputAudioSender.send({
-                  type: GatewayClientEvent.AUDIO_APPEND,
-                  audio: pcmBase64(audio),
-                })
+                const frames = inputFramer.push(audio, inputSampleRate.current)
+                for (const frame of frames) {
+                  inputAudioSender.send({
+                    type: GatewayClientEvent.AUDIO_APPEND,
+                    audio: pcmBase64(frame),
+                  })
+                }
               }
             },
           })
@@ -1060,6 +1071,7 @@ export default function useRealtimeVoice({
               media.getTracks().forEach(track => track.stop())
               wakeWordResampler.reset()
               inputResampler.reset()
+              inputFramer.reset()
               inputResamplerSocket = null
               inputAudioSender?.reset()
               inputAudioSender = null

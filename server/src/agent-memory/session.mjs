@@ -20,6 +20,12 @@ export class MemorySession {
     this.pending = null
     this.closed = false
     this.epoch = 0
+    this.queries = new Set()
+  }
+
+  isContinuousDuplex() {
+    const capabilities = this.getFrontend?.()?.capabilities
+    return Boolean(capabilities?.concurrentVoicePlayback && capabilities?.nativeDelegation)
   }
 
   context(signal) {
@@ -60,7 +66,8 @@ export class MemorySession {
 
   interrupt() {
     this.epoch++
-    this.query?.abort()
+    for (const controller of this.queries) controller.abort()
+    this.queries.clear()
     this.query = null
   }
 
@@ -73,8 +80,7 @@ export class MemorySession {
   disconnect() {
     this.invalidate()
     this.pending = null
-    this.live.beginTurn()
-    this.live.prior = null
+    this.live.reset()
   }
 
   close() {
@@ -86,8 +92,9 @@ export class MemorySession {
   }
 
   beginTurn(turnId) {
-    this.interrupt()
-    this.live.beginTurn()
+    const continuous = this.isContinuousDuplex()
+    if (!continuous) this.interrupt()
+    this.live.beginTurn({ continuous })
     this.turnId = turnId
     this.skippedTurnId = null
   }
@@ -134,13 +141,15 @@ export class MemorySession {
   async handleOperation(op, { turnId, isCurrent = () => true, callId, observeOutput }) {
     if (this.closed || !isCurrent()) return stale
     if (!validOperation(op)) return clarify
-    this.interrupt()
+    const continuous = this.isContinuousDuplex()
+    if (!continuous || op.action !== 'search') this.interrupt()
     const epoch = this.epoch
     const current = () => epoch === this.epoch && !this.closed && isCurrent()
     const { action, query, content } = op
     if (action === 'search') {
-      this.pending = null
+      if (!continuous) this.pending = null
       const controller = this.query = new AbortController()
+      this.queries.add(controller)
       const ctx = this.context(controller.signal)
       const finish = this.runtime.recallLog?.start(ctx, 'search', { query, turnId, callId })
       let items, output
@@ -152,6 +161,9 @@ export class MemorySession {
         } else output = { status: items.length ? 'found' : 'not_found', items: evidence(items) }
       } catch {
         output = current() ? { status: 'unavailable', message: '记忆服务暂时无法确认结果。' } : stale
+      } finally {
+        this.queries.delete(controller)
+        if (this.query === controller) this.query = null
       }
       finish?.(output.status, items, output, observeOutput)
       return output
@@ -168,7 +180,7 @@ export class MemorySession {
       if (approval || this.getFrontend()?.capabilities?.nativeDelegation) {
         text = await this.transcripts.transcript(turnId, approval ? 5000 : 3000)
         if (!current()) return stale
-        if (!text || turnId !== this.turns.committedTurnId || this.turns.userSpeaking) return clarify
+        if (!text || (!continuous && (turnId !== this.turns.committedTurnId || this.turns.userSpeaking))) return clarify
       }
       if (action === 'skip' || action === 'cancel' || this.skippedTurnId === turnId) {
         this.pending = null

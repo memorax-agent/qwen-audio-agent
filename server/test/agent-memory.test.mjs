@@ -674,3 +674,37 @@ test('Realtime rejects malformed drafts and ignores interrupted and failed write
   assert.equal(cards.at(-1).status, 'unconfirmed')
   await runtime.close()
 })
+
+test('continuous duplex Live keeps in-flight memory search alive across overlapping utterances until boundary', async () => {
+  const provider = mock(40)
+  const runtime = new MemoryRuntime({ provider })
+  await provider.remember(ctx, { content: '门卡在书房蓝盒子' })
+  const frontend = {
+    provider: { key: 'dashscope-live' },
+    capabilities: { concurrentVoicePlayback: true, nativeDelegation: true },
+  }
+  const { session, turns, transcripts } = open(runtime, 'live-continuous', frontend)
+  const first = turns.beginVoice('asr-1', { continuous: true }).context
+  turns.commit(first)
+  session.beginTurn(first.turnId)
+  const pendingSearch = session.intercept(
+    { delegationId: 'd1', input: { objective: 'MEMORY {"action":"search","query":"门卡"}' } },
+    first,
+  )
+  // An overlapping user utterance starts before the memory search returns.
+  const second = turns.beginVoice('asr-2', { continuous: true }).context
+  turns.commit(second)
+  session.beginTurn(second.turnId)
+  transcripts.record(second.turnId, '哦等一下')
+  session.input({ ...second, transcript: '哦等一下' })
+
+  const update = await pendingSearch
+  assert.equal(update.current(), true)
+  assert.match(update.content, /门卡在书房蓝盒子/u)
+
+  // Explicit disconnect/boundary still invalidates it.
+  session.disconnect()
+  turns.advanceBoundary()
+  assert.equal(update.current(), false)
+  await runtime.close()
+})

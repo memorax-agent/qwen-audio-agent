@@ -26,6 +26,8 @@ export class RealtimeTurnState {
     this.committedTurnGeneration = 0
     // Each committed user turn and the generation it began in.
     this.userTurns = new Map()
+    // Monotonic utterance order per turnId, independent of control generation.
+    this.userTurnOrder = new Map()
     // The generation of the last boundary (interrupt, mute, close).
     this.boundaryGeneration = 0
     // The turn sequence when the Gateway first asked each request.
@@ -49,7 +51,7 @@ export class RealtimeTurnState {
     }
   }
 
-  beginVoice(itemId) {
+  beginVoice(itemId, { continuous = false } = {}) {
     if (this.manualInputGeneration !== null) {
       this.correlation.invalidate(itemId)
       return { accepted: false, context: null }
@@ -63,8 +65,9 @@ export class RealtimeTurnState {
       this.turnId = known.turnId
       this.turnGeneration = known.turnGeneration
     } else {
-      this.turnGeneration = ++this.turnSequence
-      this.turnId = this.createVoiceTurnId(this.turnGeneration)
+      const sequence = ++this.turnSequence
+      this.turnGeneration = continuous ? this.boundaryGeneration + 1 : sequence
+      this.turnId = this.createVoiceTurnId(sequence)
       this.correlation.remember(itemId, this.current(), { replace: true })
     }
     this.voiceStartItemId = itemId || ''
@@ -75,14 +78,15 @@ export class RealtimeTurnState {
     this.userSpeaking = false
   }
 
-  beginManual(turnId) {
+  beginManual(turnId, { continuous = false } = {}) {
     const supersededVoiceTurn = this.userSpeaking ? this.current() : null
     this.userSpeaking = false
     this.voiceStartItemId = ''
-    this.turnGeneration = ++this.turnSequence
+    const sequence = ++this.turnSequence
+    this.turnGeneration = continuous ? this.boundaryGeneration + 1 : sequence
     this.turnId = turnId
     this.manualInputGeneration = this.turnGeneration
-    this.correlation.invalidateBeforeGeneration(this.turnGeneration)
+    if (!continuous) this.correlation.invalidateBeforeGeneration(this.turnGeneration)
     const context = this.current()
     this.commit(context)
     return { context, supersededVoiceTurn }
@@ -130,7 +134,11 @@ export class RealtimeTurnState {
     this.committedTurnId = context.turnId
     this.committedTurnGeneration = context.turnGeneration
     this.userTurns.set(context.turnId, context.turnGeneration)
+    if (!this.userTurnOrder.has(context.turnId)) {
+      this.userTurnOrder.set(context.turnId, this.turnSequence)
+    }
     if (this.userTurns.size > 100) this.userTurns.delete(this.userTurns.keys().next().value)
+    if (this.userTurnOrder.size > 100) this.userTurnOrder.delete(this.userTurnOrder.keys().next().value)
     return true
   }
 
@@ -142,7 +150,7 @@ export class RealtimeTurnState {
 
   // Whether user turn `laterId` began after user turn `turnId`.
   beganAfterTurn(laterId, turnId) {
-    return this.userTurns.get(laterId) > this.userTurns.get(turnId)
+    return this.userTurnOrder.get(laterId) > this.userTurnOrder.get(turnId)
   }
 
   noteRequest(requestId) {
@@ -153,7 +161,7 @@ export class RealtimeTurnState {
 
   // Only a turn that began after the Gateway asked a request answers it.
   beganAfterRequest(turnId, requestId) {
-    return this.userTurns.get(turnId) > this.requestTurns.get(requestId)
+    return this.userTurnOrder.get(turnId) > this.requestTurns.get(requestId)
   }
 
   finishManualResponse(context, { automatic = false } = {}) {

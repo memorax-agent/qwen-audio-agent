@@ -232,31 +232,62 @@ test('a native delegation does not finalize ongoing ASR even when it refers to t
   assert.equal(events[0].transcript, '查询内存还有硬盘')
 })
 
-test('natural speech during output does not cancel, clear or close playing audio', t => {
-  const { feed } = harness(t)
+test('new user speech segments the previous assistant bubble without clearing playback', t => {
+  const { feed, protocol, events } = harness(t)
   const speaking = feed({ type: 'session.output_audio.delta', delta: SPEECH })
   const responseId = speaking[0].response_id
+  feed(output('上半句'))
   const interrupting = feed(input('等等', 1000, 1500))
-  assert.deepEqual(interrupting.map(event => event.type), ['conversation.item.input_audio_transcription.started', 'conversation.item.input_audio_transcription.delta'])
-  assert.equal(feed({ type: 'session.output_audio.delta', delta: SPEECH })[0].response_id, responseId)
-  assert.ok(interrupting.every(event => !event.type.includes('speech_started') && !event.type.includes('response.done')))
+  assert.deepEqual(interrupting.map(event => event.type), [
+    'response.output_audio_transcript.done',
+    'response.done',
+    'conversation.item.input_audio_transcription.started',
+    'conversation.item.input_audio_transcription.delta',
+  ])
+  assert.equal(interrupting[1].response_id, responseId)
+  assert.ok(interrupting.every(event => !event.type.includes('speech_started')))
+  const resumed = feed({ type: 'session.output_audio.delta', delta: SPEECH })
+  const nextResponseId = resumed[0].response_id
+  assert.notEqual(nextResponseId, responseId)
+  // Continuing the same open user utterance does not re-split assistant output.
+  assert.deepEqual(feed(input('我还没说完', 1500, 1900)).map(event => event.type), [
+    'conversation.item.input_audio_transcription.delta',
+  ])
+  assert.equal(feed({ type: 'session.output_audio.delta', delta: SPEECH })[0].response_id, nextResponseId)
+  // Manual user text also closes the open assistant output.
+  protocol.conversationItemCreate({ id: 'local_text', ...protocol.userTextItem('换个话题') })
+  assert.deepEqual(events.map(event => event.type), ['response.done'])
+  assert.equal(events[0].response_id, nextResponseId)
 })
 
-test('idle media segmentation is local-only and silence cannot hold output open indefinitely', t => {
+test('assistant output stays unbroken across idle pauses by default, while explicit outputIdleMs remains configurable', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { feed, events } = harness(t)
   assert.deepEqual(feed({ type: 'session.output_audio.delta', delta: SILENCE }), [])
   const responseId = feed(output('你好'))[0].response_id
   feed({ type: 'session.output_audio.delta', delta: SPEECH })
+  // Trailing silence is capped so idle silence bursts cannot bloat client playback queues.
+  assert.equal(feed({ type: 'session.output_audio.delta', delta: SILENCE }).length, 1)
+  assert.equal(feed({ type: 'session.output_audio.delta', delta: SILENCE }).length, 1)
+  assert.deepEqual(feed({ type: 'session.output_audio.delta', delta: SILENCE }), [])
+  assert.deepEqual(feed({ type: 'session.output_audio.delta', delta: SILENCE }), [])
+  t.mock.timers.tick(5000)
+  assert.deepEqual(events, [])
+  assert.equal(feed({ type: 'session.output_audio.delta', delta: SPEECH })[0].response_id, responseId)
+  assert.equal(feed(output('，继续说'))[0].response_id, responseId)
+
+  const timed = harness(t, { outputIdleMs: 1500 })
+  const timedResponseId = timed.feed(output('你好'))[0].response_id
+  timed.feed({ type: 'session.output_audio.delta', delta: SPEECH })
   t.mock.timers.tick(1000)
-  feed({ type: 'session.output_audio.delta', delta: SILENCE })
-  assert.deepEqual(feed({ type: 'qwen-live.output_idle', generation: 2 }), [])
+  timed.feed({ type: 'session.output_audio.delta', delta: SILENCE })
+  assert.deepEqual(timed.feed({ type: 'qwen-live.output_idle', generation: 2 }), [])
   t.mock.timers.tick(500)
-  assert.deepEqual(events.map(event => event.type), ['response.output_audio_transcript.done', 'response.done'])
-  assert.equal(events[1].response_id, responseId)
-  assert.equal(events[1].__voicePlayback, true)
-  assert.equal(events[1].response.status, 'completed')
-  assert.ok(events.every(event => event.type !== 'delegation.update.acknowledged'))
+  assert.deepEqual(timed.events.map(event => event.type), ['response.output_audio_transcript.done', 'response.done'])
+  assert.equal(timed.events[1].response_id, timedResponseId)
+  assert.equal(timed.events[1].__voicePlayback, true)
+  assert.equal(timed.events[1].response.status, 'completed')
+  assert.ok(timed.events.every(event => event.type !== 'delegation.update.acknowledged'))
 })
 
 test('session closure cancels timers and rejects old delegations rather than replaying them', t => {

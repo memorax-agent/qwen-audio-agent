@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   audioSchedulingLeadSeconds,
+  createPcmFrameAggregator,
   createPcmPlaybackQueue,
   createRealtimeAudioSendController,
   createStreamingResampler,
@@ -267,4 +268,71 @@ test('remote PCM playback flushes a short response when it finishes', () => {
   assert.equal(flushed.length, 0)
   queue.finish()
   assert.equal(flushed.length, 1)
+})
+
+test('aggregates small input PCM quanta into fixed-duration frames without losing samples', () => {
+  const aggregator = createPcmFrameAggregator({ frameDurationMs: 40 })
+  const input = Float32Array.from({ length: 1600 }, (_, index) => index / 1600)
+  const emitted = []
+  for (let offset = 0; offset < input.length; offset += 43) {
+    emitted.push(...aggregator.push(input.subarray(offset, offset + 43), 16_000))
+  }
+  // 40ms at 16kHz = 640 samples/frame; 1600 samples -> 2 full frames + 320 trailing samples.
+  assert.equal(emitted.length, 2)
+  assert.equal(emitted[0].length, 640)
+  assert.equal(emitted[1].length, 640)
+  const tail = aggregator.flush()
+  assert.equal(tail.length, 320)
+  assert.equal(aggregator.flush().length, 0)
+
+  const reconstructed = new Float32Array(1600)
+  reconstructed.set(emitted[0], 0)
+  reconstructed.set(emitted[1], 640)
+  reconstructed.set(tail, 1280)
+  assert.deepEqual([...reconstructed], [...input])
+})
+
+test('frame aggregator resets buffered audio on reset or sample-rate change', () => {
+  const aggregator = createPcmFrameAggregator({ frameDurationMs: 40 })
+  assert.equal(aggregator.push(new Float32Array(200).fill(0.5), 16_000).length, 0)
+  aggregator.reset()
+  assert.equal(aggregator.flush().length, 0)
+
+  assert.equal(aggregator.push(new Float32Array(200).fill(0.5), 16_000).length, 0)
+  const frames24k = aggregator.push(new Float32Array(960).fill(0.25), 24_000)
+  assert.equal(frames24k.length, 1)
+  assert.equal(frames24k[0].length, 960)
+  assert.ok(frames24k[0].every(sample => sample === 0.25))
+})
+
+test('remote PCM playback flushes short buffered utterances when bufferTimeoutMs elapses', () => {
+  const flushed = []
+  const timers = []
+  const queue = createPcmPlaybackQueue({
+    remote: true,
+    initialBufferSeconds: 0.4,
+    bufferTimeoutMs: 350,
+    onFlush: items => flushed.push(items),
+    schedule: (callback, delay) => {
+      const entry = { callback, delay }
+      timers.push(entry)
+      return entry
+    },
+    cancel: entry => {
+      const index = timers.indexOf(entry)
+      if (index >= 0) timers.splice(index, 1)
+    },
+  })
+  queue.push({
+    samples: new Float32Array([0.5, -0.5]),
+    sampleRate: 10,
+    responseId: 'short-duplex',
+    duration: 0.16,
+  })
+  assert.equal(flushed.length, 0)
+  assert.equal(timers.length, 1)
+  assert.equal(timers[0].delay, 350)
+  timers[0].callback()
+  assert.equal(flushed.length, 1)
+  assert.deepEqual([...flushed[0][0].samples], [0.5, -0.5])
 })

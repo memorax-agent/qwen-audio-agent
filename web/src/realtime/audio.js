@@ -142,6 +142,74 @@ export function decodePcm(base64) {
 
 export const REALTIME_AUDIO_SEND_HIGH_WATER_BYTES = 64 * 1024
 export const REALTIME_AUDIO_SEND_LOW_WATER_BYTES = 16 * 1024
+export const REALTIME_AUDIO_INPUT_FRAME_MS = 40
+
+/**
+ * Coalesces small AudioWorklet PCM quanta (~2.7-2.9ms) into fixed-duration
+ * frames before Base64/WebSocket transmission to avoid high-rate framing
+ * overhead while keeping interactive voice latency low.
+ */
+export function createPcmFrameAggregator({
+  frameDurationMs = REALTIME_AUDIO_INPUT_FRAME_MS,
+} = {}) {
+  const durationMs = Number(frameDurationMs)
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    throw new RangeError('frameDurationMs must be a positive number')
+  }
+
+  let currentRate = 0
+  let frameSamples = 0
+  let buffer = null
+  let filled = 0
+
+  const reset = () => {
+    currentRate = 0
+    frameSamples = 0
+    buffer = null
+    filled = 0
+  }
+
+  const configure = rate => {
+    const validRate = sampleRate(rate, 'input')
+    if (validRate !== currentRate) {
+      currentRate = validRate
+      frameSamples = Math.max(1, Math.round((validRate * durationMs) / 1000))
+      buffer = new Float32Array(frameSamples)
+      filled = 0
+    }
+  }
+
+  return {
+    push(samples, rate) {
+      if (!samples?.length) return []
+      configure(rate)
+      const frames = []
+      let offset = 0
+      while (offset < samples.length) {
+        const take = Math.min(frameSamples - filled, samples.length - offset)
+        buffer.set(samples.subarray(offset, offset + take), filled)
+        filled += take
+        offset += take
+        if (filled === frameSamples) {
+          frames.push(buffer)
+          buffer = new Float32Array(frameSamples)
+          filled = 0
+        }
+      }
+      return frames
+    },
+    flush() {
+      if (!filled || !buffer) {
+        filled = 0
+        return new Float32Array(0)
+      }
+      const tail = buffer.slice(0, filled)
+      filled = 0
+      return tail
+    },
+    reset,
+  }
+}
 
 function serializedByteLength(value) {
   const serialized = typeof value === 'string' ? value : JSON.stringify(value)
@@ -288,6 +356,7 @@ export function createPcmPlaybackQueue({
   lowWaterSeconds = 0.12,
   batchSeconds = 0.1,
   batchDelayMs = 60,
+  bufferTimeoutMs = 0,
   schedule = (callback, delay) => setTimeout(callback, delay),
   cancel = timer => clearTimeout(timer),
 } = {}) {
@@ -315,12 +384,12 @@ export function createPcmPlaybackQueue({
     onFlush(mergePcmPlaybackItems(items))
   }
 
-  const scheduleBatchFlush = () => {
+  const scheduleFlush = delay => {
     if (flushTimer !== null) return
     flushTimer = schedule(() => {
       flushTimer = null
       flush()
-    }, batchDelayMs)
+    }, delay)
   }
 
   return {
@@ -347,7 +416,8 @@ export function createPcmPlaybackQueue({
       // Do not hold playable audio to rebuild a reserve that has not run out:
       // the wait itself can starve the player and manufacture a speech gap.
       if (pendingSeconds >= target || (!buffering && timelineAheadSeconds <= lowWaterSeconds)) flush()
-      else if (!buffering) scheduleBatchFlush()
+      else if (!buffering) scheduleFlush(batchDelayMs)
+      else if (bufferTimeoutMs > 0) scheduleFlush(bufferTimeoutMs)
     },
     finish() {
       flush()
