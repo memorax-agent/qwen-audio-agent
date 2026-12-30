@@ -684,6 +684,159 @@ header .ghost.active { color: white; border-color: #785cf480; background: #785cf
   overflow-wrap: anywhere;
 }
 .memory-status strong { white-space: nowrap; color: #7156b9; }
+.memory-op-card {
+  flex: 0 0 auto;
+  width: calc(100% - 32px);
+  margin: 4px 0 9px 18px;
+  padding: 10px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid #8e7ed04a;
+  border-radius: 14px;
+  background: linear-gradient(125deg, #181529, #12131c);
+  color: #dfdbf0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  animation: task-in .2s ease-out both;
+}
+.memory-op-card.completed { border-color: #50dfab55; }
+.memory-op-card.warn { border-color: #efb56966; }
+.memory-op-card.confirm_required { border-color: #a992ff77; }
+.memory-op-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.memory-op-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #8069ef2b;
+  color: #c7b8ff;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+.memory-op-action {
+  color: #f0edff;
+  font: 600 11px/1.3 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+.memory-op-status {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ffffff10;
+  color: #c4c0d4;
+  font-size: 10px;
+  font-weight: 500;
+}
+.memory-op-status.completed { background: #50dfab22; color: #83ebc5; }
+.memory-op-status.running { background: #8069ef26; color: #cbbdff; }
+.memory-op-status.warn { background: #efb56922; color: #f6cd8b; }
+.memory-op-status.confirm_required { background: #a992ff24; color: #d5c8ff; }
+.memory-op-status.candidates { background: #6cb8ff22; color: #a8d4ff; }
+.memory-op-duration {
+  margin-left: auto;
+  color: #8b879a;
+  font: 11px/1 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+.memory-op-section {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  padding-top: 6px;
+  border-top: 1px solid #ffffff10;
+}
+.memory-op-label {
+  color: #8b879a;
+  font-size: 11px;
+  font-weight: 600;
+}
+.memory-op-params {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.memory-op-param {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.memory-op-param code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #ffffff0e;
+  color: #bdb4e8;
+  font: 11px/1.4 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+.memory-op-param span { color: #ece9f7; }
+.memory-op-return {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.memory-op-items {
+  margin: 0;
+  padding-left: 16px;
+  max-height: 180px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.memory-op-items li { color: #e2dff0; }
+.memory-op-items li small {
+  display: block;
+  color: #8d899d;
+  font-size: 10px;
+}
+.memory-op-result {
+  margin: 0;
+  max-height: 140px;
+  overflow: auto;
+  color: #cfcbe0;
+  white-space: pre-wrap;
+}
+.memory-op-raw summary {
+  cursor: pointer;
+  color: #938ca8;
+  font-size: 11px;
+  user-select: none;
+}
+.memory-op-raw pre {
+  margin: 5px 0 0;
+  padding: 7px 9px;
+  max-height: 140px;
+  overflow: auto;
+  border-radius: 8px;
+  background: #0b0c12;
+  color: #bcb8cc;
+  font: 11px/1.45 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
+.desktop-light-surface .memory-op-card {
+  background: #f5f3fb;
+  border-color: #7c67d638;
+  color: #2b2740;
+}
+.desktop-light-surface .memory-op-action { color: #241e3c; }
+.desktop-light-surface .memory-op-param span,
+.desktop-light-surface .memory-op-items li,
+.desktop-light-surface .memory-op-result { color: #312c47; }
+.desktop-light-surface .memory-op-param code {
+  background: #7c67d614;
+  color: #5542a8;
+}
+.desktop-light-surface .memory-op-section { border-top-color: #00000012; }
+.desktop-light-surface .memory-op-raw pre {
+  background: #ebe8f5;
+  color: #3b3654;
+}
 .hero p { margin: 22px 0 7px; color: #8e7ed0; font-size: 9px; letter-spacing: .23em; }
 .hero h1 { margin: 0; font-size: clamp(28px, 5vw, 42px); letter-spacing: -.045em; }
 .hero small { display: block; min-height: 18px; margin-top: 12px; color: #777582; }

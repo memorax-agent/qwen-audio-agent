@@ -422,3 +422,16 @@ test('does not reorder a later voice turn above earlier text history', () => {
 
   assert.deepEqual(turns.map(turn => turn.id), ['text_a', 'voice-200-1'])
 })
+
+test('attaches intercepted memory operations to matching turns and preserves early standalone ops', () => {
+  const turns = buildConversationTurns([
+    { id: 'u1', role: 'user', turnId: 'voice-200-1', content: '查一下咖啡偏好', createdAt: 200 },
+  ], [], [
+    { key: 'd1', id: 'd1', turnId: 'voice-200-1', action: 'search', status: 'found', createdAt: 210 },
+    { key: 'd2', id: 'd2', turnId: 'deleg-early', action: 'search', status: 'candidates', createdAt: 150 },
+  ])
+
+  assert.deepEqual(turns.map(turn => turn.id), ['deleg-early', 'voice-200-1'])
+  assert.equal(turns[0].memoryOps[0].id, 'd2')
+  assert.equal(turns[1].memoryOps[0].id, 'd1')
+})

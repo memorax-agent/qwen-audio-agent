@@ -6,6 +6,7 @@ export function createOpenAiCompatibleTextCall({
   apiKey,
   model,
   timeoutMs = 10_000,
+  extraBody = null,
   fetchImpl = globalThis.fetch,
 } = {}) {
   if (!apiKey || !baseUrl || !model) return null
@@ -13,7 +14,7 @@ export function createOpenAiCompatibleTextCall({
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
-      const request = async (includeTemperature) => fetchImpl(
+      const request = async (includeOptional) => fetchImpl(
         `${baseUrl}/chat/completions`,
         {
           method: 'POST',
@@ -27,7 +28,7 @@ export function createOpenAiCompatibleTextCall({
               { role: 'system', content: system },
               { role: 'user', content: user },
             ],
-            ...(includeTemperature ? { temperature: 0 } : {}),
+            ...(includeOptional ? { temperature: 0, ...(extraBody || {}) } : {}),
           }),
           signal: controller.signal,
         },

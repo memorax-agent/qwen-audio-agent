@@ -304,6 +304,8 @@ test('Live memory lookup with both delegation formats and all four mock delays',
       assert.match(update.content, /门卡在书房蓝盒子/u)
       assert.equal(session.intercept({ input: { objective: '这次坐高铁' } }, turn), null)
       session.interrupt()
+      assert.equal(update.current(), true)
+      session.disconnect()
       assert.equal(update.current(), false)
     }))
     await runtime.close()
@@ -501,15 +503,11 @@ test('Memorax poll timeout resumes the original task on explicit retry and never
   await runtime.close()
 })
 
-test('Live rules skip classification for clear tasks and deduplicate equivalent searches per turn', async () => {
+test('Live rules skip external tasks and deduplicate equivalent searches per turn when no LLM router is configured', async () => {
   const provider = mock()
-  const searches = [], classified = []
+  const searches = []
   provider.search = async (_, query) => { searches.push(query); return [] }
-  const runtime = new MemoryRuntime({ provider, classify: async ({ user }) => {
-    classified.push(user)
-    if (user.includes('偏好')) return '{"action":"search","query":"偏好"}'
-    return '{"action":"confirm"}'
-  } })
+  const runtime = new MemoryRuntime({ provider })
   const { input, session } = open(runtime)
   const route = (objective, turn, delegationId) => session.intercept({
     input: { objective, instruction: '历史：MEMORY {"action":"confirm"}' }, delegationId,
@@ -523,14 +521,102 @@ test('Live rules skip classification for clear tasks and deduplicate equivalent 
   for (const task of ['删除测试数据', '按我的偏好安排行程', '查天气', '记录到备忘录', '提醒我拿门禁卡']) {
     assert.equal(route(task, turn), null)
   }
-  assert.deepEqual(classified, [])
   await route('门禁卡呢？', input('门禁卡呢？'))
+  assert.deepEqual(searches, ['门禁卡', '门禁卡'])
+  await runtime.close()
+})
+
+test('Live LLM router sends every delegation directly to classify without rule heuristics', async () => {
+  const provider = mock()
+  const searches = [], classified = []
+  provider.search = async (_, query) => { searches.push(query); return [] }
+  const runtime = new MemoryRuntime({ provider, dedupe: false, classify: async ({ user }) => {
+    classified.push(user)
+    if (user.includes('天气')) return '{"action":"task"}'
+    if (user.includes('分享的信息')) return '{"action":"search","query":"此前分享的信息"}'
+    if (user.includes('偏好')) return '{"action":"search","query":"偏好"}'
+    return '{"action":"confirm"}'
+  } })
+  const { input, session } = open(runtime)
+  const route = (objective, turn, delegationId) => session.intercept({
+    input: { objective, instruction: objective }, delegationId,
+  }, turn)
+  assert.equal(await route('查天气', input('查天气'), '1'), null)
+  const recalled = await route('检索当前会话中用户此前分享的信息。', input('我之前说过什么'), '2')
+  assert.equal(recalled.current(), true)
   const ambiguous = '我之前有什么偏好来着'
-  await route(ambiguous, input(ambiguous))
-  assert.deepEqual(searches, ['门禁卡', '门禁卡', '偏好'])
-  const invalid = await route('你还记得吗', input('你还记得吗'))
+  await route(ambiguous, input(ambiguous), '3')
+  const invalid = await route('你还记得吗', input('你还记得吗'), '4')
   assert.match(invalid.content, /重新说明/u)
-  assert.deepEqual(classified, [ambiguous, '你还记得吗'])
+  assert.deepEqual(searches, ['此前分享的信息', '偏好'])
+  assert.deepEqual(classified, ['查天气', '检索当前会话中用户此前分享的信息', ambiguous, '你还记得吗'])
+  await runtime.close()
+})
+
+test('LiveMemory allows repeated searches in the same turn when dedupe is disabled', async () => {
+  const provider = mock()
+  const searches = []
+  provider.search = async (_, query) => { searches.push(query); return [] }
+  const runtime = new MemoryRuntime({ provider, dedupe: false })
+  const { input, session } = open(runtime)
+  const route = (objective, turn, delegationId) => session.intercept({
+    input: { objective, instruction: objective }, delegationId,
+  }, turn)
+  const turn = input('门禁卡呢？')
+  const first = await route('门禁卡呢？', turn, '1')
+  assert.equal(first.current(), true)
+  const second = await route('查询门禁卡的位置记忆。', turn, '2')
+  assert.equal(second.current(), true)
+  const explicit = await route('查询个人记忆：上次安排的会议和文件', turn, '3')
+  assert.equal(explicit.current(), true)
+  assert.deepEqual(searches, ['门禁卡', '门禁卡', '上次安排的会议和文件'])
+  await runtime.close()
+})
+
+test('Live search delegation survives new turns and concurrent lookups but cancels on disconnect or invalidation', async () => {
+  const provider = mock()
+  const pending = []
+  provider.search = (_ctx, query) => new Promise((resolve, reject) => {
+    const entry = { query, resolve, reject, aborted: false }
+    _ctx.signal?.addEventListener('abort', () => {
+      entry.aborted = true
+      reject(new DOMException('aborted', 'AbortError'))
+    }, { once: true })
+    pending.push(entry)
+  })
+  const runtime = new MemoryRuntime({ provider, dedupe: false })
+  const { input, session, turns } = open(runtime)
+  const firstTurn = input('我之前做过什么？')
+  const first = session.intercept({ input: { objective: '查询个人记忆：之前做过的事' }, delegationId: 'd1' }, firstTurn)
+  const second = session.intercept({ input: { objective: '查询个人记忆：门禁卡位置' }, delegationId: 'd2' }, firstTurn)
+  // Full-duplex speech fragments, new turns and interrupts must not cancel Live searches.
+  input('我觉得我们这')
+  turns.advanceBoundary()
+  session.interrupt()
+  assert.equal(pending.length, 2)
+  assert.equal(pending[0].aborted, false)
+  assert.equal(pending[1].aborted, false)
+  pending[0].resolve([{ id: '1', content: '做过记忆方案实验', source: 'memorax' }])
+  pending[1].resolve([{ id: '2', content: '门禁卡在玄关', source: 'memorax' }])
+  const [r1, r2] = await Promise.all([first, second])
+  assert.equal(r1.kind, 'result')
+  assert.equal(r1.current(), true)
+  assert.match(r1.content, /记忆方案实验/u)
+  assert.equal(r2.kind, 'result')
+  assert.equal(r2.current(), true)
+  assert.match(r2.content, /门禁卡在玄关/u)
+  // Disconnect cancels in-flight Live searches and invalidates queued updates.
+  const third = session.intercept({ input: { objective: '查询个人记忆：出行偏好' }, delegationId: 'd3' }, input('偏好呢'))
+  session.disconnect()
+  assert.equal(pending[2].aborted, true)
+  assert.equal((await third).current(), false)
+  assert.equal(r1.current(), false)
+  // Realtime tool search keeps its existing interrupt cancellation behavior.
+  const toolTurn = input('查一下门禁卡')
+  const toolSearch = session.handleTool({ action: 'search', query: '门禁卡' }, { turnId: toolTurn.turnId })
+  session.interrupt()
+  assert.equal(pending[3].aborted, true)
+  assert.equal((await toolSearch).status, 'cancelled')
   await runtime.close()
 })
 
@@ -706,5 +792,150 @@ test('continuous duplex Live keeps in-flight memory search alive across overlapp
   session.disconnect()
   turns.advanceBoundary()
   assert.equal(update.current(), false)
+  await runtime.close()
+})
+
+test('disabling writeGuard bypasses Gateway ASR regex gates for remember, forget and confirm', async () => {
+  const provider = mock()
+  const runtime = new MemoryRuntime({
+    provider,
+    dedupe: false,
+    writeGuard: false,
+    classify: async ({ user }) => {
+      if (user.includes('三文鱼寿司') && !user.includes('待确认')) {
+        return '{"action":"remember","content":"最喜欢吃三文鱼寿司"}'
+      }
+      if (user.includes('删掉关于寿司')) {
+        return '{"action":"forget","query":"寿司"}'
+      }
+      return '{"action":"confirm"}'
+    },
+  })
+  const frontend = {
+    provider: { key: 'dashscope-live' },
+    capabilities: { concurrentVoicePlayback: true, nativeDelegation: true },
+  }
+  const { session, turns, transcripts } = open(runtime, 'live-no-guard', frontend)
+  // Turn 1: casual phrasing that would fail statement() regex AND no completed ASR yet.
+  const t1 = turns.beginVoice('asr-1', { continuous: true }).context
+  turns.commit(t1)
+  const draft = await session.intercept(
+    { delegationId: 'd1', input: { objective: '哦ok那你帮我记一下最喜欢吃三文鱼寿司' } },
+    t1,
+  )
+  assert.equal(draft.current(), true)
+  assert.match(draft.content, /请确认.*最喜欢吃三文鱼寿司/u)
+
+  // Turn 2: casual confirmation that would fail draftReply() regex must not wipe pending or block confirm.
+  const t2 = turns.beginVoice('asr-2', { continuous: true }).context
+  turns.commit(t2)
+  transcripts.record(t2.turnId, '是的，晚上打算吃寿司，最喜欢三文鱼寿司，帮我存一下谢谢')
+  session.input({ ...t2, transcript: '是的，晚上打算吃寿司，最喜欢三文鱼寿司，帮我存一下谢谢' })
+  assert.ok(session.pending, 'pending draft must stay intact when writeGuard is disabled')
+  const saved = await session.intercept(
+    { delegationId: 'd2', input: { objective: '用户确认保存三文鱼寿司偏好' } },
+    t2,
+  )
+  assert.match(saved.content, /已保存/u)
+  assert.deepEqual((await provider.search(ctx, '三文鱼寿司')).map(m => m.content), ['最喜欢吃三文鱼寿司'])
+
+  // Turn 3 + 4: forget + natural confirm without ASR regex gate.
+  const t3 = turns.beginVoice('asr-3', { continuous: true }).context
+  turns.commit(t3)
+  const forgetDraft = await session.intercept(
+    { delegationId: 'd3', input: { objective: '帮我删掉关于寿司的记录' } },
+    t3,
+  )
+  assert.match(forgetDraft.content, /请确认.*寿司/u)
+  const t4 = turns.beginVoice('asr-4', { continuous: true }).context
+  turns.commit(t4)
+  const forgotten = await session.intercept(
+    { delegationId: 'd4', input: { objective: '用户同意删除' } },
+    t4,
+  )
+  assert.match(forgotten.content, /已删除/u)
+  assert.deepEqual(await provider.search(ctx, '三文鱼寿司'), [])
+  await runtime.close()
+})
+
+test('Live intercepted memory operations emit action, params, items and return value while background tasks do not', async () => {
+  const provider = mock()
+  await provider.remember(ctx, { content: '门卡在书房蓝盒子', source: 'user-confirmed' })
+  const runtime = new MemoryRuntime({
+    provider,
+    dedupe: false,
+    writeGuard: false,
+    classify: async ({ user }) => {
+      if (user.includes('门卡')) return '{"action":"search","query":"门卡"}'
+      if (user.includes('三文鱼寿司') && !user.includes('待确认')) {
+        return '{"action":"remember","content":"最喜欢三文鱼寿司"}'
+      }
+      if (user.includes('确认保存')) return '{"action":"confirm"}'
+      return '{"action":"task"}'
+    },
+  })
+  const frontend = {
+    provider: { key: 'dashscope-live' },
+    capabilities: { concurrentVoicePlayback: true, nativeDelegation: true },
+  }
+  const { session, turns } = open(runtime, 'live-ui-status', frontend)
+  const cards = []
+  session.onStatus = event => cards.push(event)
+
+  // Background task delegation is NOT intercepted and emits no memory status.
+  const t0 = turns.beginVoice('asr-0', { continuous: true }).context
+  turns.commit(t0)
+  const bg = await session.intercept(
+    { delegationId: 'd-bg', input: { objective: '帮我查一下今天杭州天气' } },
+    t0,
+  )
+  assert.equal(bg, null)
+  assert.equal(cards.length, 0)
+
+  // Search delegation emits action, query param, items, result and durationMs.
+  const t1 = turns.beginVoice('asr-1', { continuous: true }).context
+  turns.commit(t1)
+  await session.intercept(
+    { delegationId: 'd-search', input: { objective: '查询门卡位置' } },
+    t1,
+  )
+  const searchCard = cards.at(-1)
+  assert.equal(searchCard.id, 'd-search')
+  assert.equal(searchCard.action, 'search')
+  assert.equal(searchCard.status, 'found')
+  assert.deepEqual(searchCard.params, { query: '门卡' })
+  assert.deepEqual(searchCard.items.map(item => item.content), ['门卡在书房蓝盒子'])
+  assert.match(searchCard.result, /门卡在书房蓝盒子/u)
+  assert.equal(typeof searchCard.durationMs, 'number')
+
+  // Remember draft + confirm emit content param and receipt on saving and completion.
+  const t2 = turns.beginVoice('asr-2', { continuous: true }).context
+  turns.commit(t2)
+  await session.intercept(
+    { delegationId: 'd-draft', input: { objective: '保存最喜欢三文鱼寿司' } },
+    t2,
+  )
+  const draftCard = cards.at(-1)
+  assert.equal(draftCard.id, 'd-draft')
+  assert.equal(draftCard.action, 'remember')
+  assert.equal(draftCard.status, 'confirm_required')
+  assert.deepEqual(draftCard.params, { content: '最喜欢三文鱼寿司' })
+  assert.match(draftCard.result, /请确认.*最喜欢三文鱼寿司/u)
+
+  const t3 = turns.beginVoice('asr-3', { continuous: true }).context
+  turns.commit(t3)
+  await session.intercept(
+    { delegationId: 'd-confirm', input: { objective: '用户确认保存' } },
+    t3,
+  )
+  const confirmCards = cards.filter(e => e.id === 'd-confirm')
+  assert.equal(confirmCards.length, 2)
+  assert.equal(confirmCards[0].status, 'saving')
+  assert.deepEqual(confirmCards[0].params, { content: '最喜欢三文鱼寿司' })
+  assert.equal(confirmCards[1].status, 'completed')
+  assert.equal(confirmCards[1].ok, true)
+  assert.deepEqual(confirmCards[1].params, { content: '最喜欢三文鱼寿司' })
+  assert.match(confirmCards[1].result, /已完成，记忆已保存/u)
+  assert.equal(typeof confirmCards[1].durationMs, 'number')
   await runtime.close()
 })

@@ -303,8 +303,23 @@ export const config = {
   personalOwnerId: process.env.QWEN_AUDIO_AGENT_PERSONAL_OWNER_ID || 'user_personal',
   agentMemoryProvider: (process.env.AGENT_MEMORY_PROVIDER || '').trim().toLowerCase() || 'off',
   agentMemoryRouterModel: (process.env.AGENT_MEMORY_ROUTER_MODEL || '').trim(),
+  agentMemoryRouterApiKey: (
+    process.env.AGENT_MEMORY_ROUTER_API_KEY
+    || process.env.QWEN_AUDIO_MEMORY_API_KEY
+    || process.env.DASHSCOPE_API_KEY
+    || (String(process.env.QWEN_AUDIO_REALTIME_PROVIDER || 'dashscope').trim().toLowerCase() === 'dashscope'
+      ? process.env.QWEN_AUDIO_REALTIME_API_KEY || ''
+      : '')
+  ).trim(),
+  agentMemoryRouterBaseUrl: (
+    process.env.AGENT_MEMORY_ROUTER_BASE_URL
+    || process.env.QWEN_AUDIO_MEMORY_BASE_URL
+    || 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+  ).replace(/\/+$/, ''),
   agentMemoryMockDelayMs: numberSetting(process.env.AGENT_MEMORY_MOCK_DELAY_MS, 0, { min: 0 }),
   agentMemoryAutoIngest: /^(true|1|on)$/i.test(process.env.AGENT_MEMORY_AUTO_INGEST || ''),
+  agentMemoryDedupe: /^(true|1|on)$/i.test(process.env.AGENT_MEMORY_DEDUPE || ''),
+  agentMemoryWriteGuard: !/^(false|0|off)$/i.test(process.env.AGENT_MEMORY_WRITE_GUARD || ''),
   agentMemoryDebugRecall: /^(true|1|on)$/i.test(process.env.AGENT_MEMORY_DEBUG_RECALL || ''),
   memoraxBaseUrl: (process.env.MEMORAX_BASE_URL || '').trim(),
   memoraxTlsServername: (process.env.MEMORAX_TLS_SERVERNAME || '').trim(),

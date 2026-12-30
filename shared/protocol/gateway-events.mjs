@@ -329,12 +329,24 @@ const GatewayVoicePayloadSchemas = Object.freeze({
   }).passthrough(),
   [GatewayServerEvent.MEMORY_CHANGED]: z.object({}).passthrough(),
   [GatewayServerEvent.AGENT_MEMORY_STATUS]: z.object({
-    status: z.enum(['confirm_required', 'saving', 'completed', 'unconfirmed', 'skipped',
+    status: z.enum(['searching', 'confirm_required', 'saving', 'completed', 'unconfirmed', 'skipped',
       'found', 'candidates', 'not_found', 'clarify', 'unavailable', 'accepted', 'unsupported']),
-    action: z.enum(['remember', 'forget']).optional(),
+    action: z.enum(['search', 'remember', 'forget', 'confirm', 'cancel', 'skip']).optional(),
     ok: z.boolean().optional(),
     detail: z.string().optional(),
     turnId: z.string().optional(),
+    id: z.string().optional(),
+    params: z.object({
+      query: z.string().optional(),
+      content: z.string().optional(),
+    }).passthrough().optional(),
+    result: z.string().optional(),
+    items: z.array(z.object({
+      content: z.string(),
+      source: z.string().optional(),
+      time: z.string().optional(),
+    }).passthrough()).optional(),
+    durationMs: z.number().nonnegative().optional(),
   }).passthrough(),
   [GatewayServerEvent.AGENT_ACTIVITY]: z.object({
     activity: z.string().min(1),

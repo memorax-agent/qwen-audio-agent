@@ -1,6 +1,15 @@
 const verbs = { remember: '保存', forget: '删除' }
+const KNOWN_ACTIONS = new Set(['search', 'remember', 'forget', 'confirm', 'cancel', 'skip'])
 const describe = ({ action, content, query }) => action === 'forget'
   ? '删除与「' + query + '」相关的全部记忆' : '保存「' + content + '」'
+
+export function operationParams(op) {
+  if (!op || typeof op !== 'object') return undefined
+  const params = {}
+  if (typeof op.query === 'string' && op.query.trim()) params.query = op.query.trim()
+  if (typeof op.content === 'string' && op.content.trim()) params.content = op.content.trim()
+  return Object.keys(params).length ? params : undefined
+}
 
 export function receipt(output) {
   switch (output.status) {
@@ -20,11 +29,43 @@ export function receipt(output) {
   }
 }
 
-export function memoryStatus(output, turnId) {
+export function memoryStatus(output, turnId, meta = {}) {
   const { status } = output
-  if (status === 'candidates') return { status, turnId }
-  if (status === 'found') return { status, turnId, detail: output.items[0].content }
-  if (status === 'confirm_required') return { status, turnId, action: output.action, detail: describe(output) }
   if (['accepted', 'completed', 'unconfirmed', 'cancelled'].includes(status)) return null
-  return { status, turnId, detail: receipt(output) }
+  const rawAction = output.action || meta.action
+  const action = KNOWN_ACTIONS.has(rawAction) ? rawAction : undefined
+  const params = operationParams(output) || meta.params
+  const result = meta.result ?? receipt(output)
+  const base = {
+    ...(meta.id ? { id: meta.id } : {}),
+    status,
+    ...(turnId !== undefined ? { turnId } : {}),
+    ...(action ? { action } : {}),
+    ...(params ? { params } : {}),
+    ...(typeof meta.durationMs === 'number' ? { durationMs: meta.durationMs } : {}),
+  }
+  if (status === 'candidates') {
+    return {
+      ...base,
+      ...(Array.isArray(output.items) ? { items: output.items } : {}),
+      ...(result ? { result } : {}),
+    }
+  }
+  if (status === 'found') {
+    return {
+      ...base,
+      detail: output.items[0].content,
+      ...(Array.isArray(output.items) ? { items: output.items } : {}),
+      ...(result ? { result } : {}),
+    }
+  }
+  if (status === 'confirm_required') {
+    return {
+      ...base,
+      action: output.action,
+      detail: describe(output),
+      ...(result ? { result } : {}),
+    }
+  }
+  return { ...base, detail: receipt(output), ...(result ? { result } : {}) }
 }

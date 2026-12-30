@@ -6,9 +6,11 @@ import { MemorySession } from './session.mjs'
 import { memoryContext } from './context.mjs'
 
 export class MemoryRuntime {
-  constructor({ provider, autoIngest = false, conversationSync, logger, classify, recallLog }) {
+  constructor({ provider, autoIngest = false, dedupe = true, writeGuard = true, conversationSync, logger, classify, recallLog }) {
     this.router = new MemoryRouter(classify, logger)
     this.provider = assertMemoryProvider(provider, { autoIngest })
+    this.dedupe = Boolean(dedupe)
+    this.writeGuard = Boolean(writeGuard)
     this.logger = logger
     this.recallLog = recallLog
     this.ingest = autoIngest ? new MemoryIngest({ provider, conversationSync, logger }) : null

@@ -314,7 +314,11 @@ const textModelCall = config.memoryAutoEnabled
 const optionalModules = factories.map(create => create({
   config, logger, conversationSync, textModelCall, audit: operationAudit,
   classifyMemory: config.agentMemoryRouterModel && createOpenAiCompatibleTextCall({
-    baseUrl: config.memoryBaseUrl, apiKey: config.memoryApiKey, model: config.agentMemoryRouterModel, timeoutMs: 1200,
+    baseUrl: config.agentMemoryRouterBaseUrl || config.memoryBaseUrl,
+    apiKey: config.agentMemoryRouterApiKey || config.memoryApiKey,
+    model: config.agentMemoryRouterModel,
+    timeoutMs: 2500,
+    extraBody: { enable_thinking: false },
   }),
   workBackend, agent, backendRuntime, taskManager,
   memoryProvider, frontendMemory, knowledgeProvider, knowledgeRetrievalProvider,

@@ -47,7 +47,12 @@ import {
   taskView,
 } from './task-view.js'
 import { taskHasArtifacts } from './task-artifacts.js'
-import { memoryStatusLabel } from './realtime/memory-status.js'
+import {
+  memoryActionLabel,
+  memoryOperationParams,
+  memoryStatusLabel,
+  upsertMemoryOperation,
+} from './realtime/memory-status.js'
 import useRealtimeVoice, {
   realtimeModelStatus,
   shouldClaimReleasedVoice,
@@ -229,6 +234,7 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
   const [videoCallOpen, setVideoCallOpen] = useState(false)
   const [messages, setMessages] = useState([])
   const [memoryStatus, setMemoryStatus] = useState(null)
+  const [memoryOps, setMemoryOps] = useState([])
   const [activity, setActivity] = useState(t('正在检查后台 Agent'))
   const [frontend, setFrontend] = useState({ label: 'Realtime Agent' })
   const [modelStatus, setModelStatus] = useState(() => realtimeModelStatus())
@@ -487,7 +493,7 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
     if (container && stickToBottom.current) {
       container.scrollTop = container.scrollHeight
     }
-  }, [messages, agentTasks, desktopSurfaceMode, sessionId])
+  }, [messages, agentTasks, memoryOps, desktopSurfaceMode, sessionId])
 
   useEffect(() => () => {
     taskDismissTimers.current.forEach(timer => clearTimeout(timer))
@@ -579,6 +585,7 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
   const onRealtimeEvent = useCallback(event => {
     if (event.type === 'agent_memory.status') {
       setMemoryStatus(event)
+      setMemoryOps(items => upsertMemoryOperation(items, event))
       return
     }
     if (event.type === 'turn.started' || event.type === 'gateway.disconnected'
@@ -1219,6 +1226,7 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
     localStorage.setItem('qwen-audio-agent.session', next)
     setSessionId(next)
     setMemoryStatus(null)
+    setMemoryOps([])
     setMessages([])
     setAgentTasks([])
     currentTurnId.current = ''
@@ -1278,8 +1286,8 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
   }
 
   const turns = useMemo(
-    () => buildConversationTurns(messages, agentTasks),
-    [messages, agentTasks],
+    () => buildConversationTurns(messages, agentTasks, memoryOps),
+    [messages, agentTasks, memoryOps],
   )
 
   const beginOrbDrag = event => {
@@ -1494,6 +1502,63 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
     </main>
   }
 
+  const renderMemoryOp = op => {
+    const paramRows = memoryOperationParams(op)
+    const returnedItems = Array.isArray(op.items) ? op.items : []
+    const statusClass = op.status === 'completed' && op.ok === true
+      ? 'completed'
+      : op.status === 'saving' || op.status === 'searching'
+        ? 'running'
+        : ['unconfirmed', 'unavailable', 'unsupported'].includes(op.status)
+          ? 'warn'
+          : op.status || 'info'
+    return <aside
+      key={`memory-op:${op.key}`}
+      data-memory-op-id={op.id}
+      className={`memory-op-card ${statusClass}`}
+    >
+      <div className="memory-op-head">
+        <span className="memory-op-badge">记忆操作</span>
+        <code className="memory-op-action">{memoryActionLabel(op.action)}</code>
+        <span className={`memory-op-status ${statusClass}`}>{memoryStatusLabel(op)}</span>
+        {typeof op.durationMs === 'number' && <time className="memory-op-duration">{op.durationMs}ms</time>}
+      </div>
+      {paramRows.length > 0 && <div className="memory-op-section">
+        <span className="memory-op-label">参数</span>
+        <div className="memory-op-params">
+          {paramRows.map(row => <div key={row.key} className="memory-op-param">
+            <code>{row.label}</code>
+            <span>{row.value}</span>
+          </div>)}
+        </div>
+      </div>}
+      {(returnedItems.length > 0 || op.result || op.detail) && <div className="memory-op-section">
+        <span className="memory-op-label">返回</span>
+        <div className="memory-op-return">
+          {returnedItems.length > 0
+            ? <>
+                <ul className="memory-op-items">
+                  {returnedItems.map((item, idx) => <li key={`${idx}:${item.content.slice(0, 24)}`}>
+                    <span>{item.content}</span>
+                    {(item.time || item.source) && <small>
+                      {[
+                        item.time,
+                        item.source === 'user-confirmed' ? '用户确认' : item.source,
+                      ].filter(Boolean).join(' · ')}
+                    </small>}
+                  </li>)}
+                </ul>
+                {op.result && <details className="memory-op-raw">
+                  <summary>原始返回值</summary>
+                  <pre>{op.result}</pre>
+                </details>}
+              </>
+            : <p className="memory-op-result">{op.result || op.detail}</p>}
+        </div>
+      </div>}
+    </aside>
+  }
+
   const renderTask = agentTask => <aside
     key={`task:${agentTask.id}`}
     data-task-id={agentTask.id}
@@ -1675,6 +1740,7 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
           className={`conversation-turn${turn.standalone ? ' standalone' : ''}`}
         >
           {turn.beforeActivities.map(renderMessage)}
+          {(turn.memoryOps || []).map(renderMemoryOp)}
           {turn.tasks.map(renderTask)}
           {turn.afterActivities.map(renderMessage)}
         </section>)}

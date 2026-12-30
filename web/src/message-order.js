@@ -159,11 +159,11 @@ export function buildConversationTimeline(messages, tasks) {
   ])
 }
 
-export function buildConversationTurns(messages, tasks) {
+export function buildConversationTurns(messages, tasks, memoryOps = []) {
   const turns = []
   const byTurnId = new Map()
   const createTurn = (id, standalone = false) => {
-    const turn = { id, standalone, messages: [], tasks: [] }
+    const turn = { id, standalone, messages: [], tasks: [], memoryOps: [] }
     turns.push(turn)
     if (!standalone) byTurnId.set(id, turn)
     return turn
@@ -185,6 +185,14 @@ export function buildConversationTurns(messages, tasks) {
       ? byTurnId.get(id) || createTurn(id)
       : createTurn(id, true)
     turn.tasks.push(task)
+  })
+
+  memoryOps.forEach(op => {
+    const id = op.turnId || `memory:${op.key || op.id}`
+    const turn = op.turnId
+      ? byTurnId.get(id) || createTurn(id)
+      : createTurn(id, true)
+    turn.memoryOps.push(op)
   })
 
   const orderedTurns = turns.filter(turn => turn.messages.length)
@@ -225,6 +233,7 @@ function turnChronologicalTime(turn) {
   const itemTimes = [
     ...turn.messages.map(item => Number(item.createdAt || 0)),
     ...turn.tasks.map(item => Number(item.createdAt || 0)),
+    ...(turn.memoryOps || []).map(item => Number(item.createdAt || 0)),
   ].filter(value => value > 0)
   if (itemTimes.length) return Math.min(...itemTimes)
   const timestamp = turnTimestamp(turn.id)
