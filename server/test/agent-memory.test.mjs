@@ -939,3 +939,43 @@ test('Live intercepted memory operations emit action, params, items and return v
   assert.equal(typeof confirmCards[1].durationMs, 'number')
   await runtime.close()
 })
+
+test('model-driven draft and confirm works without rule checks, extra-field rejection, or turn limits', async () => {
+  const provider = mock()
+  const runtime = new MemoryRuntime({ provider })
+  const { session, turns } = open(runtime, 'model-driven-confirm')
+  const cards = []
+  session.onStatus = event => cards.push(event)
+  const tool = (turn, args, callId) => session.toolSource.execute('agent_memory', args, { ...turn, callId })
+
+  // Same-turn remember + confirm with extra empty fields and no ASR transcript.
+  const t1 = turns.beginVoice('asr-1', { continuous: true }).context
+  turns.commit(t1)
+  const draft = await tool(t1, { action: 'remember', content: '最喜欢吃三文鱼寿司', query: '' }, 'call_1')
+  assert.equal(draft.status, 'confirm_required')
+  assert.equal(draft.content, '最喜欢吃三文鱼寿司')
+
+  // ASR text matching old skip/non-confirm phrases does not wipe pending draft.
+  session.input({ ...t1, transcript: '嗯嗯好的顺便别保存别的' })
+  assert.ok(session.pending)
+
+  // Confirm in the exact same turn (no turn restriction) with extra content field succeeds.
+  const saved = await tool(t1, { action: 'confirm', content: '最喜欢吃三文鱼寿司' }, 'call_2')
+  assert.equal(saved.status, 'completed')
+  assert.deepEqual((await provider.search(ctx, '三文鱼寿司')).map(m => m.content), ['最喜欢吃三文鱼寿司'])
+
+  // Same-turn forget + confirm also succeeds without turn or ASR restriction.
+  const forgetDraft = await tool(t1, { action: 'forget', query: '三文鱼寿司', content: '' }, 'call_3')
+  assert.equal(forgetDraft.status, 'confirm_required')
+  const forgotten = await tool(t1, { action: 'confirm' }, 'call_4')
+  assert.equal(forgotten.status, 'completed')
+  assert.deepEqual(await provider.search(ctx, '三文鱼寿司'), [])
+
+  // Explicit model cancel clears draft, and confirm without draft asks to create one.
+  await tool(t1, { action: 'remember', content: '临时测试' }, 'call_5')
+  assert.equal((await tool(t1, { action: 'cancel' }, 'call_6')).status, 'skipped')
+  assert.equal((await tool(t1, { action: 'confirm' }, 'call_7')).status, 'clarify')
+  assert.ok(cards.some(e => e.id === 'call_2' && e.status === 'completed' && e.ok === true))
+  assert.ok(cards.some(e => e.id === 'call_4' && e.status === 'completed' && e.ok === true))
+  await runtime.close()
+})

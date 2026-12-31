@@ -313,3 +313,43 @@ for (const failure of ['timeout', 'reset', 'send']) {
     assert.doesNotMatch(JSON.stringify(diagnostics), /Private/)
   })
 }
+
+test('dashscope-live registers agent_memory as a flat frontend tool and switches instructions away from delegation format', t => {
+  withConfig(t)
+  const session = dashscopeLiveProvider.buildSession({
+    agentContext: {
+      agentMemory: [{ content: '偏好靠窗座位' }],
+      frontend: {
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'agent_memory',
+              description: '查询个人记忆',
+              parameters: { type: 'object', properties: { action: { type: 'string' } }, required: ['action'] },
+            },
+          },
+          {
+            type: 'function',
+            function: {
+              name: 'unrelated_tool',
+              description: 'should not be exposed',
+              parameters: { type: 'object' },
+            },
+          },
+        ],
+      },
+    },
+  })
+  assert.deepEqual(session.tools, [{
+    type: 'function',
+    name: 'agent_memory',
+    description: '查询个人记忆',
+    parameters: { type: 'object', properties: { action: { type: 'string' } }, required: ['action'] },
+  }])
+  assert.deepEqual(session.delegation, { type: 'client' })
+  assert.match(session.instructions, /直接调用 agent_memory 工具/u)
+  assert.match(session.instructions, /尽早、静默调用 agent_memory 工具/u)
+  assert.doesNotMatch(session.instructions, /必须在委派摘要（summary）开头/u)
+  assert.doesNotMatch(session.instructions, /正例1/u)
+})

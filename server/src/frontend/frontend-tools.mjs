@@ -192,20 +192,25 @@ export function buildFrontendInstructions(agentContext = {}) {
   ])
 }
 
-export function buildLiveFrontendInstructions(agentContext = {}) {
-  // Native delegation has no frontend function tools. Context remains shared,
-  // but rules for calling those tools must not enter the Live instructions.
-  return composeFrontendInstructions(agentContext, [loadLiveFrontendPrompt()], true)
+export function buildLiveFrontendInstructions(agentContext = {}, options = {}) {
+  // Native delegation has no built-in frontend function tools, except
+  // explicitly registered tools (such as agent_memory on Qwen Live).
+  return composeFrontendInstructions(agentContext, [loadLiveFrontendPrompt()], {
+    native: true,
+    frontendTools: options.frontendTools === true,
+  })
 }
 
-function composeFrontendInstructions(agentContext, instructions, native = false) {
+function composeFrontendInstructions(agentContext, instructions, options = false) {
+  const native = typeof options === 'boolean' ? options : options?.native === true
+  const frontendTools = typeof options === 'object' && options?.frontendTools === true
   return [
     ...instructions,
     '# Assistant Profile',
     '<assistant_profile authority="persona_only">',
     resolveAssistantProfile(agentContext),
     '</assistant_profile>',
-    ...optionalFrontendFeatures.map(feature => feature.context?.(agentContext, { native })).filter(Boolean),
+    ...optionalFrontendFeatures.map(feature => feature.context?.(agentContext, { native, frontendTools })).filter(Boolean),
     buildFrontendContext(agentContext),
   ].join('\n\n')
 }

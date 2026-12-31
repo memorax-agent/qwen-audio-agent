@@ -4,7 +4,22 @@ import { realtimeModelCatalog, resolveRealtimeModelProfile } from '../../../../s
 import { buildLiveFrontendInstructions } from '../../frontend/frontend-tools.mjs'
 import { buildRecentConversationContext } from '../../conversation/frontend-agent-context.mjs'
 import { RealtimeConfigurationError } from '../realtime-errors.mjs'
+import { name as AGENT_MEMORY_TOOL_NAME } from '../../agent-memory/tools.mjs'
 import { createQwenLiveProtocol } from './qwen-live-protocol.mjs'
+
+function liveMemoryTools(agentContext = {}) {
+  const configured = Array.isArray(agentContext?.frontend?.tools)
+    ? agentContext.frontend.tools
+    : []
+  return configured
+    .filter(tool => tool?.type === 'function' && tool?.function?.name === AGENT_MEMORY_TOOL_NAME)
+    .map(tool => ({
+      type: 'function',
+      name: tool.function.name,
+      ...(tool.function.description ? { description: tool.function.description } : {}),
+      ...(tool.function.parameters ? { parameters: tool.function.parameters } : {}),
+    }))
+}
 
 const connection = providerRuntimeConfiguration('dashscope-live', { provider: 'dashscope' })
 const modelProfile = () => resolveRealtimeModelProfile(connection.model, 'dashscope', config.realtimeModelCatalogs)
@@ -43,6 +58,7 @@ export const dashscopeLiveProvider = {
     mutableSession: false,
     nativeDelegation: true,
     nativeSessionContext: false,
+    automaticToolResponses: true,
     automaticUserResponses: true,
     contextOnlyItems: false,
     clientResponses: false,
@@ -72,20 +88,23 @@ export const dashscopeLiveProvider = {
     if (/\bsession_closed.*\bcontent\b/i.test(message)) return 'content_safety'
     return 'other'
   },
-  buildSession: ({ agentContext = {}, sessionOptions = {} } = {}) => ({
-    instructions: [
-      buildLiveFrontendInstructions(agentContext),
-      buildRecentConversationContext(agentContext.recentMessages),
-    ].filter(Boolean).join('\n\n'),
-    model: LIVE_VOICE_MODEL,
-    voice: String(sessionOptions.voice || '').trim() || dashscopeLiveProvider.voice(),
-    modalities: ['text', 'audio'],
-    turn_detection: { type: 'duplex' },
-    input_audio_format: 'pcm',
-    output_audio_format: 'pcm',
-    tools: [],
-    delegation: { type: 'client' },
-  }),
+  buildSession: ({ agentContext = {}, sessionOptions = {} } = {}) => {
+    const tools = liveMemoryTools(agentContext)
+    return {
+      instructions: [
+        buildLiveFrontendInstructions(agentContext, { frontendTools: tools.length > 0 }),
+        buildRecentConversationContext(agentContext.recentMessages),
+      ].filter(Boolean).join('\n\n'),
+      model: LIVE_VOICE_MODEL,
+      voice: String(sessionOptions.voice || '').trim() || dashscopeLiveProvider.voice(),
+      modalities: ['text', 'audio'],
+      turn_detection: { type: 'duplex' },
+      input_audio_format: 'pcm',
+      output_audio_format: 'pcm',
+      tools,
+      delegation: { type: 'client' },
+    }
+  },
   // Native task facts travel only with a delegation received on this connection.
   buildSpeakResponse: () => null,
   buildResultInjection: () => null,

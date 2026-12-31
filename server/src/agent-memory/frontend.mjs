@@ -2,8 +2,17 @@ import { readFileSync } from 'node:fs'
 import { memoryContext } from './context.mjs'
 
 const [rules, tools] = readFileSync(new URL('./PROMPT.md', import.meta.url), 'utf8').trim().split('<!-- realtime-tools -->')
+const liveTools = [
+  '记忆查询、保存、更新、遗忘和确认统一直接调用 agent_memory 工具（action 取 search / remember / forget / confirm / cancel / skip），不要作为后台任务委派。',
+  '在用户说话过程中，只要判断需要背景信息、回忆历史，或用户已表达记住/更新/遗忘的明确意图，就尽早、静默调用 agent_memory 工具，不必等用户完全停口，也不要就工具调用本身通知用户或说过渡语；等工具返回结果后再自然回答。',
+  '用户问及个人日程、会议、熟人、老师、同事、习惯偏好、物品位置、过去的事、之前聊过或做过的事，或用“那个会”“那件事”“平时”“按我习惯”等指代时，除非当前对话或开场记忆已有明确可靠的答案，否则先调用 agent_memory（action: "search"）查询（即使是追问）。开场记忆只是少量摘要，未提到时不代表没有记录，不要直接回答“没有相关记录”。',
+  '收到检索返回的候选记忆后，先核对对象、人物和时间，只回答有明确证据的内容；若仍未明确提到所问对象，才简短说“没有相关记录”。保留所有关键原因和并列限制、不漏项，同一要点只说一遍；寻物先说最后确认的位置，再说记录时间和来源；区分没有记录和查询失败，不猜测当前位置。',
+  '根据上下文补全指代，将要记住的内容提炼成独立陈述。新增、纠正和更新一律调用 remember 提交完整的新内容，无需先查旧值；遗忘调用 forget，query 写明语义范围，范围不清先追问，复述时说清将删除该范围内的所有相关记忆。改口或补充时用最新完整内容覆盖，不拼接新旧值；明确放弃时调用 cancel，本轮不留存时调用 skip。',
+  '写入、遗忘和确认由你判断并静默调用工具。先调用 remember 或 forget 创建草稿，拿到 confirm_required 后复述草稿并请用户确认，严禁提前说“正在保存”或“已记住”；用户同意后调用 confirm 执行，并严格按回执（accepted 说“好的，正在后台帮你保存”，completed 说已完成，unsupported 说明暂不支持删除且原记录仍在，not_found 说明没有匹配记忆，unconfirmed 如实说明）播报。禁止保存密钥、密码、验证码和支付凭据。',
+].join('\n')
+
 const live = [
-  '在用户说话过程中，只要判断需要背景信息、回忆历史，或用户已表达记住/更新/遗忘的明确意图，就尽早委派记忆查询或保存/遗忘任务，不必等用户完全停口；发起委派本身不打断用户继续说话。',
+  '在用户说话过程中，只要判断需要背景信息、回忆历史，或用户已表达记住/更新/遗忘的明确意图，就尽早、静默委派记忆查询或保存/遗忘任务，不必等用户完全停口，也不要就委派本身通知用户；发起委派本身不打断用户继续说话。',
   '用户问及个人日程、会议、熟人、老师、同事、习惯偏好、物品位置、过去的事、之前聊过或做过的事，或用“那个会”“那件事”“平时”“按我习惯”等指代时，除非当前对话或开场记忆已有明确可靠的答案，否则必须先委派客户端查询个人记忆（即使是追问）。开场记忆只是少量摘要，开场未提到时不代表没有记录，不要直接回答“没有相关记录”。',
   '发起记忆查询委派时，必须在委派摘要（summary）开头明确写“查询个人记忆：<具体要查的问题或对象>”，只描述当前查询目标，省略历史和普通任务。例如：“查询个人记忆：门禁卡之前放置的位置”“查询个人记忆：用户之前聊过和做过的事”“查询个人记忆：用户的出行偏好”。',
   '查记忆结果返回前不要猜测事实。收到委派发回的候选记忆后，先核对对象、人物和时间，只回答有明确证据的内容；若发回的候选记忆仍未明确提到所问对象，才简短说“没有相关记录”。保留记忆里的所有关键原因和并列限制、不漏项，同一要点只说一遍、不加多余客套；寻物先说最后确认的位置，再说记录时间和来源；区分没有记录和查询失败，不猜测当前位置。',
@@ -19,11 +28,14 @@ const live = [
 export const agentMemoryFrontend = {
   entries: [],
   handlers: () => ({}),
-  context: ({ agentMemory }, { native }) => agentMemoryInstructions(agentMemory, native),
+  context: ({ agentMemory }, { native, frontendTools } = {}) => agentMemoryInstructions(agentMemory, { native, frontendTools }),
 }
 
-function agentMemoryInstructions(snapshot, native) {
+function agentMemoryInstructions(snapshot, { native = false, frontendTools = false } = {}) {
   if (!snapshot) return ''
-  return [rules, native ? live : tools + '\n记忆操作调用 agent_memory 工具。', memoryContext(snapshot)]
+  const body = native
+    ? (frontendTools ? liveTools : live)
+    : tools + '\n记忆操作调用 agent_memory 工具。'
+  return [rules, body, memoryContext(snapshot)]
     .filter(Boolean).join('\n')
 }

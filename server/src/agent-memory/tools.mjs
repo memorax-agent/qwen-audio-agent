@@ -8,16 +8,15 @@ const properties = {
 const definition = {
   type: 'function',
   function: {
-    name, description: '查询个人记忆、提交草稿或确认操作。先复述要保存的完整内容或遗忘范围，下一轮明确确认才执行。',
-    parameters: { type: 'object', properties, required: ['action'], additionalProperties: false },
+    name, description: '查询个人记忆、提交草稿或确认操作。先调用 remember/forget 创建草稿并复述给用户确认，用户确认后调用 confirm 执行。',
+    parameters: { type: 'object', properties, required: ['action'] },
   },
 }
 
 export function validOperation(input) {
   if (!properties.action.enum.includes(input?.action)) return false
   const required = { search: ['query'], remember: ['content'], forget: ['query'] }[input.action] || []
-  return Object.keys(input).every(key => key === 'action' || required.includes(key))
-    && required.every(key => typeof input[key] === 'string' && input[key].trim() && input[key].length <= 1000)
+  return required.every(key => typeof input[key] === 'string' && input[key].trim() && input[key].length <= 1000)
 }
 
 export function memoryToolSource(session) {

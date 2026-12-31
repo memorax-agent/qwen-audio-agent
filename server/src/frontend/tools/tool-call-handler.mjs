@@ -299,6 +299,9 @@ export class ToolCallHandler {
   }
 
   isStale(turnId, generation, toolName = '') {
+    if (this.getFrontend?.()?.capabilities?.concurrentVoicePlayback && toolName === 'agent_memory') {
+      return false
+    }
     const superseded = generation !== this.getTurnGeneration()
       || Boolean(turnId && this.getTurnId() && turnId !== this.getTurnId())
     // Full duplex: later user turns alone do not supersede a turn's calls.

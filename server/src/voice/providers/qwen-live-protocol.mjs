@@ -99,6 +99,8 @@ export function createQwenLiveProtocol({
   const privateEvents = new WeakSet()
   const seenEvents = new Set()
   const seenDelegationEvents = new Set()
+  const seenToolCalls = new Set()
+  const allowedTools = new Set()
   const delegations = new Set()
   const recentInputs = new Map()
 
@@ -166,6 +168,8 @@ export function createQwenLiveProtocol({
     delegations.clear()
     seenEvents.clear()
     seenDelegationEvents.clear()
+    seenToolCalls.clear()
+    allowedTools.clear()
     recentInputs.clear()
   }
   const rememberControl = (set, key, limit) => {
@@ -327,6 +331,26 @@ export function createQwenLiveProtocol({
           if (speech) armOutput()
           return events
         }
+        case 'session.event': {
+          const inner = record(event.event) ? event.event : null
+          const item = record(inner?.item) ? inner.item : null
+          if (!inner || !item || item.type !== 'function_call') return []
+          if (inner.type !== 'response.output_item.added' && inner.type !== 'response.output_item.done') return []
+          const callId = identifier(item.call_id)
+          const name = identifier(item.name)
+          if (!callId || !name || !allowedTools.has(name)) return []
+          if (item.status && item.status !== 'completed') return []
+          if (!rememberControl(seenToolCalls, callId, MAX_CONTROL_IDS)) return []
+          const response = ensureOutput(events)
+          events.push({
+            type: 'response.function_call_arguments.done',
+            response_id: response.id,
+            call_id: callId,
+            name,
+            arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}),
+          })
+          return events
+        }
         case 'session.closed':
           finishInput(events)
           finishOutput(events, 'incomplete')
@@ -346,7 +370,14 @@ export function createQwenLiveProtocol({
           return []
       }
     },
-    sessionUpdate: session => ({ type: 'session.update', session }),
+    sessionUpdate: session => {
+      allowedTools.clear()
+      for (const tool of Array.isArray(session?.tools) ? session.tools : []) {
+        const toolName = identifier(tool?.name)
+        if (tool?.type === 'function' && toolName) allowedTools.add(toolName)
+      }
+      return { type: 'session.update', session }
+    },
     sessionClose: () => { cleanup(); return { type: 'session.close' } },
     audioAppend: audio => {
       if (closed || inputMuted) return null
@@ -384,6 +415,18 @@ export function createQwenLiveProtocol({
     imageAppend: () => null,
     conversationItemId: () => id('item'),
     conversationItemCreate: (item, { contextOnly = false } = {}) => {
+      if (item?.type === 'function_call_output') {
+        const callId = identifier(item.call_id)
+        if (!callId) return null
+        return {
+          type: 'session.item.create',
+          item: {
+            type: 'function_call_output',
+            call_id: callId,
+            output: typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? ''),
+          },
+        }
+      }
       if (contextOnly || item?.type !== 'message' || item.role !== 'user') return null
       const content = (Array.isArray(item.content) ? item.content : [])
         .filter(part => part?.type === 'input_text' && typeof part.text === 'string')
@@ -402,6 +445,14 @@ export function createQwenLiveProtocol({
     // an application stop into a manufactured user instruction.
     interruptPlayback: () => null,
     userTextItem: text => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }),
-    functionOutputItem: () => null,
+    functionOutputItem: (callId, output) => {
+      const normalizedCallId = identifier(callId)
+      if (!normalizedCallId) return null
+      return {
+        type: 'function_call_output',
+        call_id: normalizedCallId,
+        output: typeof output === 'string' ? output : JSON.stringify(output ?? ''),
+      }
+    },
   })
 }

@@ -473,3 +473,54 @@ test('failed clock sends stop all local timers and reject future updates on that
     assert.deepEqual(feed({ type: 'session.updated', session: { id: 'session_1' } }), [])
   }
 })
+
+test('declared frontend tools normalize once per call_id, emit function_call_output, and keep undeclared tools blocked', t => {
+  const { protocol, feed } = harness(t)
+  protocol.sessionUpdate({
+    tools: [{ type: 'function', name: 'agent_memory', description: 'memory', parameters: { type: 'object' } }],
+  })
+  const added = feed({
+    type: 'session.event',
+    event_id: 'evt_1',
+    event: {
+      type: 'response.output_item.added',
+      item: { type: 'function_call', name: 'agent_memory', call_id: 'f0:call_1', arguments: '{"action":"search","query":"门禁卡"}', status: 'completed' },
+    },
+  })
+  const call = added.find(event => event.type === 'response.function_call_arguments.done')
+  assert.ok(call)
+  assert.equal(call.call_id, 'f0:call_1')
+  assert.equal(call.name, 'agent_memory')
+  assert.equal(call.arguments, '{"action":"search","query":"门禁卡"}')
+
+  // Duplicate done event for the same call_id is ignored.
+  assert.deepEqual(feed({
+    type: 'session.event',
+    event_id: 'evt_2',
+    event: {
+      type: 'response.output_item.done',
+      item: { type: 'function_call', name: 'agent_memory', call_id: 'f0:call_1', arguments: '{"action":"search","query":"门禁卡"}', status: 'completed' },
+    },
+  }), [])
+
+  // Undeclared tools remain blocked even with a valid call_id.
+  assert.deepEqual(feed({
+    type: 'session.event',
+    event_id: 'evt_3',
+    event: {
+      type: 'response.output_item.added',
+      item: { type: 'function_call', name: 'respond_permission', call_id: 'f0:call_2', arguments: '{}', status: 'completed' },
+    },
+  }), [])
+
+  const outputItem = protocol.functionOutputItem('f0:call_1', { status: 'found' })
+  assert.deepEqual(outputItem, {
+    type: 'function_call_output',
+    call_id: 'f0:call_1',
+    output: '{"status":"found"}',
+  })
+  assert.deepEqual(protocol.conversationItemCreate(outputItem, { contextOnly: true }), {
+    type: 'session.item.create',
+    item: { type: 'function_call_output', call_id: 'f0:call_1', output: '{"status":"found"}' },
+  })
+})

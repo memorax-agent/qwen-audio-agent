@@ -131,6 +131,33 @@ export function createRealtimeSessionRuntime({
   const memorySession = agentMemory?.createSession({
     ownerId, sessionId, turns, transcripts, getFrontend: () => realtimeSession.frontend,
     onStatus: status => emit({ type: GatewayServerEvent.AGENT_MEMORY_STATUS, ...status }),
+    onSettled: event => {
+      if (closed) return
+      const frontend = realtimeSession?.frontend
+      if (!frontend?.ready) return
+      const target = event.params?.content || event.params?.query || ''
+      const notice = event.ok
+        ? `【系统通知】刚才提交的个人记忆已真正入库完成${target ? `：「${target}」` : ''}。请简短自然地告诉用户已经保存好了。`
+        : `【系统通知】刚才提交的个人记忆后台保存未能确认完成${target ? `：「${target}」` : ''}。请如实简短告知用户并询问是否重试。`
+      connectionLogger.info('agent_memory.settled_append', {
+        action: event.action,
+        ok: event.ok,
+        turnId: event.turnId || '',
+        callId: event.id || '',
+      })
+      if (frontend.capabilities?.clientResponses) {
+        frontend.speak(notice, 'agent', { turnId: event.turnId || '' }).catch(error => {
+          connectionLogger.warn('agent_memory.settled_append_failed', { error: String(error?.message || error) })
+        })
+        return
+      }
+      const item = frontend.protocol?.userTextItem?.(notice)
+      if (item && frontend.capabilities?.conversationItems) {
+        frontend.createConversationItem(item, { contextOnly: false }).catch(error => {
+          connectionLogger.warn('agent_memory.settled_append_failed', { error: String(error?.message || error) })
+        })
+      }
+    },
   })
   const hostTools = memorySession ? [...frontendToolSources, memorySession.toolSource] : frontendToolSources
   const clientTools = new ClientToolSource({

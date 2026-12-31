@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { draftReply } from './confirmation.mjs'
 import { candidateGuidance, evidence, memoryContext } from './context.mjs'
 import { memoryStatus, operationParams, receipt } from './feedback.mjs'
 import { LiveMemory } from './live.mjs'
@@ -8,11 +7,11 @@ import { memoryToolSource, validOperation } from './tools.mjs'
 const clarify = { status: 'clarify', message: '请重新说明要操作的记忆和内容。' }
 const stale = { status: 'cancelled' }
 const skipped = { status: 'skipped', message: '本次不保存。' }
-const skip = /别记|不要记|别保存|不要保存|不留存|do not (?:save|remember)/iu
 
 export class MemorySession {
-  constructor(runtime, { ownerId, sessionId, turns, transcripts, getFrontend, onStatus = () => {} }) {
+  constructor(runtime, { ownerId, sessionId, turns, transcripts, getFrontend, onStatus = () => {}, onSettled = () => {} }) {
     this.onStatus = onStatus
+    this.onSettled = onSettled
     this.live = new LiveMemory(this)
     Object.assign(this, { runtime, ownerId, sessionId, turns, transcripts, getFrontend })
     this.toolSource = memoryToolSource(this)
@@ -104,26 +103,10 @@ export class MemorySession {
     this.skippedTurnId = null
   }
 
-  input({ turnId, turnGeneration, transcript, revision }) {
+  input({ turnId, turnGeneration, revision }) {
     if (this.closed || turnGeneration !== this.turns.turnGeneration) return
     if (revision || this.turnId !== turnId) this.beginTurn(turnId)
-    const reply = draftReply(this.pending, transcript)
-    if (this.getFrontend()?.capabilities?.nativeDelegation) {
-      this.live.input({ turnId, turnGeneration, transcript }, reply)
-    }
-    if (skip.test(transcript)) {
-      this.skippedTurnId = turnId
-      if (this.pending?.turnId === turnId) {
-        this.interrupt()
-        this.onStatus(memoryStatus(skipped, turnId))
-      }
-      this.pending = null
-      this.runtime.ingest?.skip(this, turnId)
-      return
-    }
-    const writeGuard = this.runtime.writeGuard !== false
-    if (writeGuard && this.pending && (turnId === this.pending.turnId ? revision : !reply)) this.pending = null
-    if (this.pending?.action === 'forget' || /忘掉|忘记|删除.{0,20}记忆/u.test(transcript)) {
+    if (this.pending?.action === 'forget') {
       this.runtime.ingest?.skip(this, turnId)
     }
   }
@@ -133,14 +116,14 @@ export class MemorySession {
   }
 
   async handleTool(op, { turnId, isCurrent = () => true, callId, observeOutput }) {
-    if (turnId && turnId !== this.turnId && op?.action !== 'search') return stale
+    const effectiveTurnId = turnId || callId || 'live'
     const started = performance.now()
     const pendingBefore = this.pending
-    const operation = this.handleOperation(op, { turnId, isCurrent, callId, observeOutput })
+    const operation = this.handleOperation(op, { turnId: effectiveTurnId, isCurrent, callId, observeOutput })
     const epoch = this.epoch
     const output = await operation
     if (!this.closed && epoch === this.epoch && isCurrent()) {
-      const status = memoryStatus(output, turnId, {
+      const status = memoryStatus(output, effectiveTurnId, {
         id: callId,
         action: op?.action,
         params: operationParams(op) || operationParams(pendingBefore),
@@ -207,58 +190,45 @@ export class MemorySession {
       return output
     }
     try {
-      const writeGuard = this.runtime.writeGuard !== false
-      const effectiveTurnId = turnId || (!writeGuard ? (callId || 'live') : '')
-      // A delegation can arrive before ASR. Never borrow another turn's "yes".
-      if (!effectiveTurnId) return clarify
+      const effectiveTurnId = turnId || callId || 'live'
       if (['skip', 'forget'].includes(action) || this.pending?.action === 'forget') {
         this.runtime.ingest?.skip(this, effectiveTurnId)
       }
-      // Realtime drafts come from structured tools. Only approvals need final ASR.
-      const approval = action === 'confirm'
-      let text
-      if (writeGuard && (approval || this.getFrontend()?.capabilities?.nativeDelegation)) {
-        text = await this.transcripts.transcript(effectiveTurnId, approval ? 5000 : 3000)
-        if (!current()) return stale
-        if (!text || (!continuous && (effectiveTurnId !== this.turns.committedTurnId || this.turns.userSpeaking))) return clarify
-      }
-      if (action === 'skip' || action === 'cancel' || this.skippedTurnId === effectiveTurnId) {
+      if (action === 'skip' || action === 'cancel') {
         this.pending = null
         this.runtime.ingest?.skip(this, effectiveTurnId)
         return skipped
       }
-      if (approval) {
+      if (action === 'confirm') {
         const draft = this.pending
         if (!draft) {
           return {
             status: 'clarify',
             reason: 'missing_draft',
-            message: '当前没有有效待确认草稿，请根据最近对话重新调用 remember 创建最新草稿，复述后再请用户确认。',
+            message: '当前没有有效待确认草稿，请根据最近对话重新调用 remember 或 forget 创建最新草稿，复述后再请用户确认。',
           }
         }
-        if (effectiveTurnId === draft.turnId) return clarify
-        if (writeGuard) {
-          const reply = draftReply(draft, text)
-          if (reply?.action === 'clarify') {
-            return { ...this.preview(), message: '仅听到附和，尚未执行。请用户明确确认。' }
-          }
-          if (reply?.action !== 'confirm') return this.preview()
-        }
-        return this.#confirm(draft, effectiveTurnId, { callId, isCurrent })
+        return this.#confirm(draft, effectiveTurnId, { callId })
       }
-      this.pending = { action, content, query, turnId: effectiveTurnId, context: this.context() }
+      this.pending = {
+        action,
+        content: typeof content === 'string' ? content.trim() : undefined,
+        query: typeof query === 'string' ? query.trim() : undefined,
+        turnId: effectiveTurnId,
+        context: this.context(),
+      }
       return this.preview()
     } catch {
       return current() ? { status: 'unavailable', message: '记忆服务暂时无法确认结果。' } : stale
     }
   }
 
-  async #confirm(draft, turnId, { callId, isCurrent = () => false } = {}) {
+  async #confirm(draft, turnId, { callId } = {}) {
     const params = operationParams(draft)
     const id = callId || undefined
     const started = performance.now()
-    // Coalesce duplicate calls. Only a new user turn may retry an uncertain receipt.
-    if (!draft.attempt || (!draft.inFlight && draft.attemptTurn !== turnId)) {
+    // Coalesce concurrent calls while in flight; retries are unrestricted.
+    if (!draft.attempt || !draft.inFlight) {
       this.onStatus({
         ...(id ? { id } : {}),
         turnId,
@@ -268,6 +238,35 @@ export class MemorySession {
       })
       draft.inFlight = true
       draft.timestamp ??= Date.now()
+      draft.context.onSettled = outcome => {
+        if (this.closed) return
+        const ok = outcome?.ok === true
+        const finalStatus = ok ? 'completed' : 'unconfirmed'
+        const finalOutput = ok
+          ? { status: 'completed', action: draft.action }
+          : { status: 'unconfirmed', action: draft.action, message: '后台保存未能确认完成，请稍后重试。' }
+        const finalResult = receipt(finalOutput)
+        this.onStatus({
+          ...(id ? { id } : {}),
+          turnId,
+          status: finalStatus,
+          action: draft.action,
+          ok,
+          ...(params ? { params } : {}),
+          result: finalResult,
+          durationMs: Math.round(performance.now() - started),
+        })
+        this.onSettled({
+          id,
+          turnId,
+          action: draft.action,
+          ok,
+          status: finalStatus,
+          params,
+          result: finalResult,
+          ...(outcome?.error ? { error: outcome.error } : {}),
+        })
+      }
       const operation = draft.action === 'forget'
         ? { action: 'forget', query: draft.query }
         : { action: 'remember', input: { content: draft.content, timestamp: draft.timestamp, source: 'user-confirmed' } }
@@ -292,7 +291,7 @@ export class MemorySession {
       : accepted
         ? { status, action: draft.action, message: '保存请求已受理，正在处理，尚未确认保存完成。' }
         : { status, action: draft.action }
-    if (!this.closed && (this.turnId === turnId || (this.isContinuousDuplex() && isCurrent()))) {
+    if (!this.closed) {
       this.onStatus({
         ...(id ? { id } : {}),
         turnId,

@@ -102,10 +102,16 @@ export class MemoraxProvider {
     // Once accepted the job belongs to the provider, not to the voice turn.
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(this.client.pollTimeoutMs)])
     const job = this.client.poll({ ...ctx, signal }, accepted)
-      .then(result => previewResult(result, this.logger))
+      .then(result => {
+        const outcome = previewResult(result, this.logger)
+        ctx.onSettled?.(outcome)
+        return outcome
+      })
       .catch(error => {
         if (!this.shutdown.signal.aborted) {
-          this.logger?.warn('agent_memory.memorax_write_failed', { path: 'add', status: failureStatus(error) })
+          const status = failureStatus(error)
+          this.logger?.warn('agent_memory.memorax_write_failed', { path: 'add', status })
+          ctx.onSettled?.({ ok: false, error: status })
         }
       })
       .finally(() => this.polls.delete(job))

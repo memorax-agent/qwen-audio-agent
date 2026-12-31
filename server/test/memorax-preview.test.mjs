@@ -255,3 +255,48 @@ test('voice distinguishes acceptance from completion and closes a 405 forget dra
   assert.equal(posts.length, 2)
   assert.deepEqual(posts[1], [config.baseUrl + '/memories/forget', { user_id: ctx.userId, query: '偏好' }])
 })
+
+test('Preview background write settlement updates status card to completed and fires onSettled callback', async t => {
+  const gate = Promise.withResolvers()
+  const settledDone = Promise.withResolvers()
+  const provider = make(t, async (_url, init) => {
+    if (init.method === 'POST') return accepted()
+    await gate.promise
+    return terminal()
+  })
+  const runtime = new MemoryRuntime({ provider })
+  const events = []
+  const settled = []
+  const turns = { turnGeneration: 1 }
+  const session = runtime.createSession({
+    ownerId: ctx.userId,
+    sessionId: ctx.sessionId,
+    turns,
+    transcripts: { transcript: async () => '' },
+    getFrontend: () => ({}),
+    onStatus: event => events.push(event),
+    onSettled: event => {
+      settled.push(event)
+      settledDone.resolve(event)
+    },
+  })
+  t.after(() => runtime.close())
+  await session.handleTool({ action: 'remember', content: '出差靠窗' }, { turnId: 't1', callId: 'c1' })
+  const saved = await session.handleTool({ action: 'confirm' }, { turnId: 't1', callId: 'c2' })
+  assert.equal(saved.status, 'accepted')
+  assert.equal(events.at(-1).id, 'c2')
+  assert.equal(events.at(-1).status, 'accepted')
+  assert.equal(settled.length, 0)
+
+  gate.resolve()
+  const doneEvent = await settledDone.promise
+  assert.equal(doneEvent.id, 'c2')
+  assert.equal(doneEvent.ok, true)
+  assert.equal(doneEvent.status, 'completed')
+  assert.deepEqual(doneEvent.params, { content: '出差靠窗' })
+  const finalCard = events.at(-1)
+  assert.equal(finalCard.id, 'c2')
+  assert.equal(finalCard.status, 'completed')
+  assert.equal(finalCard.ok, true)
+  assert.match(finalCard.result, /已完成，记忆已保存/u)
+})
