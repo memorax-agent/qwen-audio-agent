@@ -48,6 +48,7 @@ export class RealtimeInputRuntime {
     ensurePermissionResponseFor,
     reportFrontendError,
     onUserTranscript = () => {},
+    onUserTranscriptDelta = () => {},
     onInputStarted = () => {},
     onSpeechStarted = () => {},
     onSpeechStopped = () => {},
@@ -72,6 +73,7 @@ export class RealtimeInputRuntime {
     this.reportFrontendError = reportFrontendError
     this.onSpeechStarted = onSpeechStarted
     this.onUserTranscript = onUserTranscript
+    this.onUserTranscriptDelta = onUserTranscriptDelta
     this.onInputStarted = onInputStarted
     this.onSpeechStopped = onSpeechStopped
     this.createInputTurnId = createInputTurnId
@@ -237,6 +239,11 @@ export class RealtimeInputRuntime {
     if (this.turns.isStale(transcriptTurn)) return
     const transcript = streamingInputTranscript(event)
     if (!transcriptTurn?.turnId || !transcript) return
+    this.onUserTranscriptDelta({
+      turnId: transcriptTurn.turnId,
+      turnGeneration: transcriptTurn.turnGeneration,
+      text: transcript,
+    })
     this.send({
       type: GatewayServerEvent.TRANSCRIPT_DELTA,
       role: 'user',

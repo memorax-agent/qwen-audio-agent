@@ -2,6 +2,13 @@ import { readFileSync } from 'node:fs'
 import { memoryContext } from './context.mjs'
 
 const [rules, tools] = readFileSync(new URL('./PROMPT.md', import.meta.url), 'utf8').trim().split('<!-- realtime-tools -->')
+const liveProactive = [
+  '系统会在后台自动预判并检索相关个人记忆；发起新的记忆操作时，只有用户明确要求“记下来”“从记忆库搜索”“忘掉/删除记忆”等，才主动调用 agent_memory 工具（action 取 search / remember / forget / confirm / cancel / skip）。一旦进入草稿确认流程，用户的改口或补充必须重新调用 remember 或 forget 更新草稿，用户同意后必须调用 confirm，明确放弃时调用 cancel，本轮不留存时调用 skip。',
+  '当系统提示【记忆检索结果】或工具返回候选记忆时，先核对对象、人物和时间，只依据明确证据直接回答用户刚才的问题；若结果明确显示没有相关记录，才简短说“没有相关记录”。保留所有关键原因和并列限制、不漏项，同一要点只说一遍；寻物先说最后确认的位置，再说记录时间和来源；区分没有记录和查询失败，不猜测当前位置。',
+  '根据上下文补全指代，将要记住的内容提炼成独立陈述。新增、纠正和更新一律调用 remember 提交完整的新内容，无需先查旧值；遗忘调用 forget，query 写明语义范围，范围不清先追问，复述时说清将删除该范围内的所有相关记忆。改口或补充时用最新完整内容覆盖，不拼接新旧值。',
+  '写入、遗忘和确认都先静默调用 agent_memory 工具。必须先调用 remember 或 forget 并拿到最新的 confirm_required 后，才能复述该草稿并请用户确认；未调用工具拿到 confirm_required 前，严禁口头复述草稿、向用户确认，也严禁提前说“正在保存”或“已记住”。用户同意后调用 confirm 执行，并严格按回执（accepted 说“好的，正在后台帮你保存”，completed 说已完成，skipped 表示本次未执行，clarify 表示尚未执行需按回执重建草稿或请用户补充且重新确认前不得提交，unsupported 说明暂不支持删除且原记录仍在，not_found 说明没有匹配记忆，unconfirmed 如实说明）播报。禁止保存密钥、密码、验证码和支付凭据。',
+].join('\n')
+
 const liveTools = [
   '记忆查询、保存、更新、遗忘和确认统一直接调用 agent_memory 工具（action 取 search / remember / forget / confirm / cancel / skip），不要作为后台任务委派。',
   '在用户说话过程中，只要判断需要背景信息、回忆历史，或用户已表达记住/更新/遗忘的明确意图，就尽早、静默调用 agent_memory 工具，不必等用户完全停口，也不要就工具调用本身通知用户或说过渡语；等工具返回结果后再自然回答。',
@@ -28,13 +35,13 @@ const live = [
 export const agentMemoryFrontend = {
   entries: [],
   handlers: () => ({}),
-  context: ({ agentMemory }, { native, frontendTools } = {}) => agentMemoryInstructions(agentMemory, { native, frontendTools }),
+  context: ({ agentMemory }, { native, frontendTools, proactiveRecall } = {}) => agentMemoryInstructions(agentMemory, { native, frontendTools, proactiveRecall }),
 }
 
-function agentMemoryInstructions(snapshot, { native = false, frontendTools = false } = {}) {
+function agentMemoryInstructions(snapshot, { native = false, frontendTools = false, proactiveRecall = false } = {}) {
   if (!snapshot) return ''
   const body = native
-    ? (frontendTools ? liveTools : live)
+    ? (proactiveRecall ? liveProactive : frontendTools ? liveTools : live)
     : tools + '\n记忆操作调用 agent_memory 工具。'
   return [rules, body, memoryContext(snapshot)]
     .filter(Boolean).join('\n')

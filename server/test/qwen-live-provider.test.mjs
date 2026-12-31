@@ -353,3 +353,15 @@ test('dashscope-live registers agent_memory as a flat frontend tool and switches
   assert.doesNotMatch(session.instructions, /必须在委派摘要（summary）开头/u)
   assert.doesNotMatch(session.instructions, /正例1/u)
 })
+
+test('qwen-audio-4-live uses its own endpoint model and omits session.model', t => {
+  withConfig(t, { realtimeModel: 'qwen-audio-4-live' })
+  assert.equal(defaultRealtimeProviderRegistry.resolve('dashscope').key, 'dashscope-live')
+  const active = describeActiveRealtime('dashscope')
+  assert.equal(active.model, 'qwen-audio-4-live')
+  assert.equal(active.modelProfile.adapter, 'dashscope-live')
+  assert.equal(dashscopeLiveProvider.url(), 'wss://workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live')
+  const session = dashscopeLiveProvider.buildSession({ agentContext: {} })
+  assert.equal(Object.hasOwn(session, 'model'), false)
+  assert.equal(session.voice, 'yunshu')
+})

@@ -70,3 +70,12 @@ export function upsertMemoryOperation(items, event, now = Date.now()) {
   }
   return [...items, next].slice(-60)
 }
+
+export function partitionMemoryOperations(items = []) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { latest: null, history: [] }
+  }
+  const latest = items[items.length - 1]
+  const history = items.slice(0, -1).reverse()
+  return { latest, history }
+}

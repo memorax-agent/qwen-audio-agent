@@ -51,6 +51,7 @@ import {
   memoryActionLabel,
   memoryOperationParams,
   memoryStatusLabel,
+  partitionMemoryOperations,
   upsertMemoryOperation,
 } from './realtime/memory-status.js'
 import useRealtimeVoice, {
@@ -233,8 +234,9 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
   const [waitingForVoice, setWaitingForVoice] = useState(false)
   const [videoCallOpen, setVideoCallOpen] = useState(false)
   const [messages, setMessages] = useState([])
-  const [memoryStatus, setMemoryStatus] = useState(null)
   const [memoryOps, setMemoryOps] = useState([])
+  const [memoryHistoryOpen, setMemoryHistoryOpen] = useState(false)
+  const latestMemoryKeyRef = useRef('')
   const [activity, setActivity] = useState(t('正在检查后台 Agent'))
   const [frontend, setFrontend] = useState({ label: 'Realtime Agent' })
   const [modelStatus, setModelStatus] = useState(() => realtimeModelStatus())
@@ -493,7 +495,7 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
     if (container && stickToBottom.current) {
       container.scrollTop = container.scrollHeight
     }
-  }, [messages, agentTasks, memoryOps, desktopSurfaceMode, sessionId])
+  }, [messages, agentTasks, desktopSurfaceMode, sessionId])
 
   useEffect(() => () => {
     taskDismissTimers.current.forEach(timer => clearTimeout(timer))
@@ -584,12 +586,9 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
 
   const onRealtimeEvent = useCallback(event => {
     if (event.type === 'agent_memory.status') {
-      setMemoryStatus(event)
       setMemoryOps(items => upsertMemoryOperation(items, event))
       return
     }
-    if (event.type === 'turn.started' || event.type === 'gateway.disconnected'
-      || (event.type === 'voice.connection' && event.state !== 'connected')) setMemoryStatus(null)
     const animationEvent = spriteAnimationEventForGatewayEvent(event)
     if (animationEvent) {
       triggerSpriteAnimation(animationEvent)
@@ -1229,6 +1228,9 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
     setMemoryOps([])
     setMessages([])
     setAgentTasks([])
+    setMemoryOps([])
+    setMemoryHistoryOpen(false)
+    latestMemoryKeyRef.current = ''
     currentTurnId.current = ''
     activeVoiceResponse.current = ''
     responseTurnMap.current.clear()
@@ -1286,9 +1288,25 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
   }
 
   const turns = useMemo(
-    () => buildConversationTurns(messages, agentTasks, memoryOps),
-    [messages, agentTasks, memoryOps],
+    () => buildConversationTurns(messages, agentTasks),
+    [messages, agentTasks],
   )
+  const { latest: latestMemoryOp, history: historyMemoryOps } = useMemo(
+    () => partitionMemoryOperations(memoryOps),
+    [memoryOps],
+  )
+  useEffect(() => {
+    const nextKey = latestMemoryOp?.key || ''
+    if (!nextKey) {
+      latestMemoryKeyRef.current = ''
+      setMemoryHistoryOpen(false)
+      return
+    }
+    if (latestMemoryKeyRef.current && latestMemoryKeyRef.current !== nextKey) {
+      setMemoryHistoryOpen(false)
+    }
+    latestMemoryKeyRef.current = nextKey
+  }, [latestMemoryOp?.key])
 
   const beginOrbDrag = event => {
     const bridge = window.qwenAudioAgentDesktop
@@ -1502,7 +1520,7 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
     </main>
   }
 
-  const renderMemoryOp = op => {
+  const renderMemoryOp = (op, { history = false } = {}) => {
     const paramRows = memoryOperationParams(op)
     const returnedItems = Array.isArray(op.items) ? op.items : []
     const statusClass = op.status === 'completed' && op.ok === true
@@ -1512,13 +1530,13 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
         : ['unconfirmed', 'unavailable', 'unsupported'].includes(op.status)
           ? 'warn'
           : op.status || 'info'
-    return <aside
+    return <article
       key={`memory-op:${op.key}`}
       data-memory-op-id={op.id}
-      className={`memory-op-card ${statusClass}`}
+      className={`memory-op-card ${statusClass}${history ? ' is-history' : ' is-latest'}`}
     >
       <div className="memory-op-head">
-        <span className="memory-op-badge">记忆操作</span>
+        <span className="memory-op-badge">{history ? '历史记忆' : '最新记忆'}</span>
         <code className="memory-op-action">{memoryActionLabel(op.action)}</code>
         <span className={`memory-op-status ${statusClass}`}>{memoryStatusLabel(op)}</span>
         {typeof op.durationMs === 'number' && <time className="memory-op-duration">{op.durationMs}ms</time>}
@@ -1556,7 +1574,7 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
             : <p className="memory-op-result">{op.result || op.detail}</p>}
         </div>
       </div>}
-    </aside>
+    </article>
   }
 
   const renderTask = agentTask => <aside
@@ -1615,7 +1633,7 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
 
   return <main className={`app${
     desktopOrbMode ? ' desktop-conversation-panel desktop-light-surface' : hasCodex ? ' with-workspaces' : ''
-  }`} data-codex={codexMode} data-orb-skin={desktopOrbMode ? activeOrbSkin : undefined}
+  }${latestMemoryOp ? ' has-memory-dock' : ''}`} data-codex={codexMode} data-orb-skin={desktopOrbMode ? activeOrbSkin : undefined}
     style={desktopOrbMode ? { '--orb-skin-color': spriteColor } : undefined}>
     <header>
       <div className="brand">
@@ -1740,16 +1758,10 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
           className={`conversation-turn${turn.standalone ? ' standalone' : ''}`}
         >
           {turn.beforeActivities.map(renderMessage)}
-          {(turn.memoryOps || []).map(renderMemoryOp)}
           {turn.tasks.map(renderTask)}
           {turn.afterActivities.map(renderMessage)}
         </section>)}
       </div>
-
-      {memoryStatus && <div className="memory-status" role="status">
-        <strong>{memoryStatusLabel(memoryStatus)}</strong>
-        {memoryStatus.detail && <span>{memoryStatus.detail}</span>}
-      </div>}
 
       {videoCallSupported && videoCallOpen && <div className="visual-stream-dock">
         <VideoCallPanel
@@ -1768,6 +1780,35 @@ export default function App({ onDisconnect, onMobileBack } = {}) {
       />}
 
     </section>
+    {latestMemoryOp && <aside className="memory-dock" aria-label={t('记忆系统')} aria-live="polite">
+      <div className="memory-dock-head">
+        <span className="memory-dock-title">
+          <i aria-hidden="true" />
+          <b>{t('记忆系统')}</b>
+        </span>
+        <span className="memory-dock-count">{memoryOps.length} 条</span>
+      </div>
+      <div className="memory-dock-latest">
+        {renderMemoryOp(latestMemoryOp)}
+      </div>
+      {historyMemoryOps.length > 0 && <div className="memory-dock-history-wrap">
+        <button
+          type="button"
+          className={`memory-dock-toggle${memoryHistoryOpen ? ' expanded' : ''}`}
+          aria-expanded={memoryHistoryOpen}
+          onClick={() => setMemoryHistoryOpen(open => !open)}
+        >
+          <span>{memoryHistoryOpen ? t('收起历史记忆') : t('历史记忆')}</span>
+          <span className="memory-dock-toggle-meta">
+            <em>{historyMemoryOps.length}</em>
+            <i aria-hidden="true">{memoryHistoryOpen ? '▴' : '▾'}</i>
+          </span>
+        </button>
+        {memoryHistoryOpen && <div className="memory-dock-history">
+          {historyMemoryOps.map(op => renderMemoryOp(op, { history: true }))}
+        </div>}
+      </div>}
+    </aside>}
     {hasCodex && <>
       <CodexSessionsPanel onMobileBack={onMobileBack} active={codexMode} codexRequest={voice.codexRequest} />
       <nav className="workspace-tabs" aria-label={t('切换模式')}>

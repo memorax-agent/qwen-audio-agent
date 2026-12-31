@@ -8,7 +8,7 @@ const properties = {
 const definition = {
   type: 'function',
   function: {
-    name, description: '查询个人记忆、提交草稿或确认操作。先调用 remember/forget 创建草稿并复述给用户确认，用户确认后调用 confirm 执行。',
+    name, description: '查询个人记忆、提交草稿或确认操作。写入或遗忘必须先调用 remember/forget 拿到 confirm_required 后再复述草稿请用户确认（改口或补充时重新调用覆盖草稿），用户确认后调用 confirm 执行。',
     parameters: { type: 'object', properties, required: ['action'] },
   },
 }

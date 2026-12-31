@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { normalizeInputParts } from '../../../shared/input-parts.mjs'
+import { DASHSCOPE_AUDIO_4_LIVE_MODEL } from '../../../shared/realtime-model-catalog.mjs'
 import { GatewayClientEvent, GatewayServerEvent } from '../../../shared/protocol/realtime-events.mjs'
 import { GatewayClientCapability } from '../../../shared/protocol/gateway-client-protocol.mjs'
 import { normalizeAudioPlaybackDiagnostics } from '../../../shared/protocol/gateway-events.mjs'
@@ -151,6 +152,12 @@ export function createRealtimeSessionRuntime({
         })
         return
       }
+      if (frontend.provider?.key === 'dashscope-live'
+        && frontend.provider?.model?.() === DASHSCOPE_AUDIO_4_LIVE_MODEL
+        && typeof frontend.sendCommentary === 'function') {
+        frontend.sendCommentary(notice)
+        return
+      }
       const item = frontend.protocol?.userTextItem?.(notice)
       if (item && frontend.capabilities?.conversationItems) {
         frontend.createConversationItem(item, { contextOnly: false }).catch(error => {
@@ -158,6 +165,14 @@ export function createRealtimeSessionRuntime({
         })
       }
     },
+  })
+  const proactiveRecall = memorySession && agentMemory?.createProactiveRecall?.({
+    memorySession,
+    getFrontend: () => realtimeSession?.frontend,
+    getRecentMessages: () => getAgentContext().recentMessages || [],
+    isEnabled: () => realtimeSession?.frontend?.provider?.key === 'dashscope-live'
+      && realtimeSession?.frontend?.provider?.model?.() === DASHSCOPE_AUDIO_4_LIVE_MODEL,
+    logger: connectionLogger,
   })
   const hostTools = memorySession ? [...frontendToolSources, memorySession.toolSource] : frontendToolSources
   const clientTools = new ClientToolSource({
@@ -348,7 +363,9 @@ export function createRealtimeSessionRuntime({
     },
     onDisconnected: () => {
       nativeDelegations?.detach()
+      proactiveRecall?.resetConnection()
       memorySession?.disconnect()
+      toolCalls?.resetConnection?.()
       pendingProviderInputs.clear()
       for (const listener of realtimeEventListeners) listener({ type: 'session.disconnected' })
       taskCoordinator.resetPresentation()
@@ -381,7 +398,7 @@ export function createRealtimeSessionRuntime({
       : {}),
   })
   nativeDelegations = new NativeDelegationRuntime({
-    intercept: memorySession?.intercept.bind(memorySession),
+    intercept: agentMemory?.delegationIntercept === false ? undefined : memorySession?.intercept.bind(memorySession),
     taskManager, taskOperations, ownerId, sessionId, backendAvailability, inputAssets,
     getFrontend: () => realtimeSession.frontend,
     getTurn: () => turns.committed(),
@@ -680,7 +697,11 @@ export function createRealtimeSessionRuntime({
     shouldEnsurePermissionResponse: context => responseTurnCandidate === context,
     ensurePermissionResponseFor,
     reportFrontendError,
-    onInputStarted: fields => memorySession?.beginTurn(fields.turnId),
+    onInputStarted: fields => {
+      memorySession?.beginTurn(fields.turnId)
+      proactiveRecall?.onTurnStarted(fields.turnId)
+    },
+    onUserTranscriptDelta: fields => proactiveRecall?.onInputTranscriptDelta(fields),
     onUserTranscript: fields => memorySession?.input(fields),
     onSpeechStarted: fields => {
       connectionLogger.info('realtime.provider.speech_started', fields)
@@ -755,6 +776,11 @@ export function createRealtimeSessionRuntime({
     // after its original response context has already expired or been removed.
     if (event.__voiceLateFinal && !presentationRuntime.has(realtimeResponseId(event))) return
     if (isSleepActivityEvent(event)) sleepController?.recordActivity()
+    if (event.type === 'response.output_audio_transcript.delta'
+      || event.type === 'response.output_audio.delta'
+      || event.type === 'response.audio.delta') {
+      proactiveRecall?.onModelOutputActivity(event)
+    }
     if (isResponseActivityEvent(event)) presentationRuntime.begin(event)
     if (cancelAutomaticResponse) realtimeSession.cancelResponse()
     if (inputs.handleProviderEvent(event)) return
@@ -1251,6 +1277,7 @@ export function createRealtimeSessionRuntime({
       ) {
         return
       }
+      proactiveRecall?.onClientAudio(event.audio)
       realtimeSession.appendAudio(event.audio)
       observeSessionAudio({
         type: 'chunk',
@@ -1466,6 +1493,7 @@ export function createRealtimeSessionRuntime({
       releaseVoiceClient()
       taskCoordinator.close()
       nativeDelegations.close()
+      proactiveRecall?.close()
       memorySession?.close()
       unsubscribeMemory()
       clearResponseCandidate()

@@ -171,6 +171,12 @@ export class ToolCallHandler {
     this.submittedBackendPermissions = new Set()
   }
 
+  resetConnection() {
+    this.processedCalls.clear()
+    this.deferredToolResponses.clear()
+    this.terminalToolResponses.clear()
+  }
+
   externalTool(name) {
     return findFrontendSourceTool(this.frontendToolSources, name)
   }
@@ -591,8 +597,10 @@ export class ToolCallHandler {
     const callId = event.call_id || event.item?.call_id || ''
     const toolName = event.name || event.item?.name || ''
     if (!callId) throw new Error('Realtime 工具调用缺少 call_id')
-    if (this.processedCalls.has(callId)) return
-    this.processedCalls.add(callId)
+    const connectionId = String(this.getFrontend?.()?.connectionId || '').trim()
+    const processedKey = connectionId ? JSON.stringify([connectionId, callId]) : callId
+    if (this.processedCalls.has(processedKey)) return
+    this.processedCalls.add(processedKey)
     if (this.processedCalls.size > 500) {
       this.processedCalls.delete(this.processedCalls.values().next().value)
     }

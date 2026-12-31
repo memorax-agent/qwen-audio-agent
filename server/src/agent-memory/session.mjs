@@ -22,6 +22,9 @@ export class MemorySession {
     this.queries = new Set()
     this.searchEpoch = 0
     this.delegatedQueries = new Set()
+    this.inFlightSearches = new Map()
+    this.recentCompletedSearches = []
+    this.searchHistory = []
   }
 
   isContinuousDuplex() {
@@ -78,6 +81,8 @@ export class MemorySession {
     this.loading?.abort()
     for (const controller of this.delegatedQueries) controller.abort()
     this.delegatedQueries.clear()
+    this.inFlightSearches.clear()
+    this.recentCompletedSearches = []
     this.snapshot = null
   }
 
@@ -115,6 +120,70 @@ export class MemorySession {
     return this.live.intercept(event, context, deliver)
   }
 
+  statusId(callId) {
+    if (!callId) return undefined
+    const connectionId = String(this.getFrontend?.()?.connectionId || '').trim()
+    return connectionId ? `${connectionId}:${callId}` : callId
+  }
+
+  recordSearch({ query, source = 'search', turnId = '', now = Date.now(), windowMs = 120_000 }) {
+    const clean = String(query || '').trim()
+    if (!clean) return null
+    const cutoff = now - windowMs
+    while (this.searchHistory.length && this.searchHistory[0].at < cutoff) {
+      this.searchHistory.shift()
+    }
+    const entry = { query: clean, source, turnId, at: now, status: 'searching' }
+    this.searchHistory.push(entry)
+    if (this.searchHistory.length > 12) {
+      this.searchHistory.splice(0, this.searchHistory.length - 12)
+    }
+    return entry
+  }
+
+  recentSearches({ now = Date.now(), windowMs = 120_000 } = {}) {
+    const cutoff = now - windowMs
+    return this.searchHistory.filter(item => item.at >= cutoff)
+  }
+
+  #matchRecentExact(query, now = Date.now(), graceMs = 3000) {
+    const cutoff = now - graceMs
+    while (this.recentCompletedSearches.length && this.recentCompletedSearches[0].completedAt < cutoff) {
+      this.recentCompletedSearches.shift()
+    }
+    const clean = String(query || '').trim().toLowerCase().replace(/[\s，,。？！?!：:；;“”"'（）()]+/gu, '')
+    if (!clean) return null
+    return this.recentCompletedSearches.find(item => (
+      String(item.query || '').trim().toLowerCase().replace(/[\s，,。？！?!：:；;“”"'（）()]+/gu, '') === clean
+    )) || null
+  }
+
+  async #matchInFlight(query) {
+    if (!this.inFlightSearches.size) return null
+    const active = [...this.inFlightSearches.values()]
+    return this.runtime.matchInFlightSearch?.(query, active) || null
+  }
+
+  #trackInFlight(query, source, promise) {
+    const id = randomUUID()
+    const entry = { id, query, source, promise, startedAt: Date.now() }
+    this.inFlightSearches.set(id, entry)
+    promise.then(output => {
+      if (output && output.status !== 'cancelled' && output.status !== 'unavailable') {
+        this.recentCompletedSearches.push({
+          ...entry,
+          completedAt: Date.now(),
+        })
+        if (this.recentCompletedSearches.length > 6) {
+          this.recentCompletedSearches.splice(0, this.recentCompletedSearches.length - 6)
+        }
+      }
+    }).catch(() => {}).finally(() => {
+      if (this.inFlightSearches.get(id) === entry) this.inFlightSearches.delete(id)
+    })
+    return entry
+  }
+
   async handleTool(op, { turnId, isCurrent = () => true, callId, observeOutput }) {
     const effectiveTurnId = turnId || callId || 'live'
     const started = performance.now()
@@ -122,9 +191,13 @@ export class MemorySession {
     const operation = this.handleOperation(op, { turnId: effectiveTurnId, isCurrent, callId, observeOutput })
     const epoch = this.epoch
     const output = await operation
+    if (output?.deduped) {
+      const { deduped: _deduped, reusedQuery: _reusedQuery, ...cleanOutput } = output
+      return cleanOutput
+    }
     if (!this.closed && epoch === this.epoch && isCurrent()) {
       const status = memoryStatus(output, effectiveTurnId, {
-        id: callId,
+        id: this.statusId(callId),
         action: op?.action,
         params: operationParams(op) || operationParams(pendingBefore),
         durationMs: Math.round(performance.now() - started),
@@ -134,28 +207,74 @@ export class MemorySession {
     return output
   }
 
-  async searchDelegation(query, { turnId, callId, observeOutput } = {}) {
+  async searchDelegation(query, { turnId, callId, observeOutput, source = 'proactive' } = {}) {
     if (this.closed) return { output: stale, alive: () => false }
     const searchEpoch = this.searchEpoch
     const alive = () => !this.closed && this.searchEpoch === searchEpoch
     if (!validOperation({ action: 'search', query })) return { output: clarify, alive }
+    const recentExact = this.#matchRecentExact(query)
+    if (recentExact) {
+      return {
+        output: { status: 'deduped', reusedQuery: recentExact.query },
+        alive,
+        deduped: true,
+        reusedQuery: recentExact.query,
+      }
+    }
+    if (this.inFlightSearches.size > 0) {
+      const matched = await this.#matchInFlight(query)
+      if (!alive()) return { output: stale, alive }
+      if (matched) {
+        return {
+          output: { status: 'deduped', reusedQuery: matched.query },
+          alive,
+          deduped: true,
+          reusedQuery: matched.query,
+        }
+      }
+    }
     const controller = new AbortController()
     this.delegatedQueries.add(controller)
     const ctx = this.context(controller.signal)
     const finish = this.runtime.recallLog?.start(ctx, 'search', { query, turnId, callId })
-    let items, output
-    try {
-      items = await this.runtime.search(ctx, query)
-      if (!alive()) output = stale
-      else if (items.some(item => item.metadata?.candidate)) {
-        output = { status: 'candidates', message: candidateGuidance, items: evidence(items) }
-      } else output = { status: items.length ? 'found' : 'not_found', items: evidence(items) }
-    } catch {
-      output = alive() ? { status: 'unavailable', message: '记忆服务暂时无法确认结果。' } : stale
-    } finally {
-      this.delegatedQueries.delete(controller)
-    }
-    finish?.(output.status, items, output, observeOutput)
+    const historyRecord = this.recordSearch({ query, source, turnId })
+    const statusId = this.statusId(callId)
+    this.onStatus({
+      ...(statusId ? { id: statusId } : {}),
+      turnId: turnId || callId || 'live',
+      action: 'search',
+      status: 'searching',
+      params: { query },
+    })
+    const run = (async () => {
+      let items, output
+      try {
+        items = await this.runtime.search(ctx, query)
+        if (!alive()) output = stale
+        else if (items.some(item => item.metadata?.candidate)) {
+          output = { status: 'candidates', message: candidateGuidance, items: evidence(items) }
+        } else output = { status: items.length ? 'found' : 'not_found', items: evidence(items) }
+      } catch {
+        output = alive() ? { status: 'unavailable', message: '记忆服务暂时无法确认结果。' } : stale
+      } finally {
+        this.delegatedQueries.delete(controller)
+      }
+      if (output.status === 'cancelled' && !this.closed) {
+        this.onStatus({
+          ...(statusId ? { id: statusId } : {}),
+          turnId: turnId || callId || 'live',
+          action: 'search',
+          status: 'skipped',
+          detail: '检索已取消',
+          params: { query },
+        })
+      }
+      if (historyRecord) historyRecord.status = output.status
+      finish?.(output.status, items, output, observeOutput)
+      return output
+    })()
+    this.#trackInFlight(query, source, run)
+    const output = await run
     return { output, alive }
   }
 
@@ -169,25 +288,64 @@ export class MemorySession {
     const { action, query, content } = op
     if (action === 'search') {
       if (!continuous) this.pending = null
+      const recentExact = this.#matchRecentExact(query)
+      if (recentExact) {
+        const reused = await recentExact.promise
+        if (!current()) return stale
+        return { ...reused, deduped: true, reusedQuery: recentExact.query }
+      }
+      if (this.inFlightSearches.size > 0) {
+        const matched = await this.#matchInFlight(query)
+        if (!current()) return stale
+        if (matched) {
+          const reused = await matched.promise
+          if (!current()) return stale
+          return { ...reused, deduped: true, reusedQuery: matched.query }
+        }
+      }
       const controller = this.query = new AbortController()
       this.queries.add(controller)
       const ctx = this.context(controller.signal)
       const finish = this.runtime.recallLog?.start(ctx, 'search', { query, turnId, callId })
-      let items, output
-      try {
-        items = await this.runtime.search(ctx, query)
-        if (!current()) output = stale
-        else if (items.some(item => item.metadata?.candidate)) {
-          output = { status: 'candidates', message: candidateGuidance, items: evidence(items) }
-        } else output = { status: items.length ? 'found' : 'not_found', items: evidence(items) }
-      } catch {
-        output = current() ? { status: 'unavailable', message: '记忆服务暂时无法确认结果。' } : stale
-      } finally {
-        this.queries.delete(controller)
-        if (this.query === controller) this.query = null
-      }
-      finish?.(output.status, items, output, observeOutput)
-      return output
+      const historyRecord = this.recordSearch({ query, source: 'tool', turnId })
+      const statusId = this.statusId(callId)
+      this.onStatus({
+        ...(statusId ? { id: statusId } : {}),
+        turnId: turnId || callId || 'live',
+        action: 'search',
+        status: 'searching',
+        params: { query },
+      })
+      const run = (async () => {
+        let items, output
+        try {
+          items = await this.runtime.search(ctx, query)
+          if (!current()) output = stale
+          else if (items.some(item => item.metadata?.candidate)) {
+            output = { status: 'candidates', message: candidateGuidance, items: evidence(items) }
+          } else output = { status: items.length ? 'found' : 'not_found', items: evidence(items) }
+        } catch {
+          output = current() ? { status: 'unavailable', message: '记忆服务暂时无法确认结果。' } : stale
+        } finally {
+          this.queries.delete(controller)
+          if (this.query === controller) this.query = null
+        }
+        if (output.status === 'cancelled' && !this.closed) {
+          this.onStatus({
+            ...(statusId ? { id: statusId } : {}),
+            turnId: turnId || callId || 'live',
+            action: 'search',
+            status: 'skipped',
+            detail: '检索已取消',
+            params: { query },
+          })
+        }
+        if (historyRecord) historyRecord.status = output.status
+        finish?.(output.status, items, output, observeOutput)
+        return output
+      })()
+      this.#trackInFlight(query, 'tool', run)
+      return run
     }
     try {
       const effectiveTurnId = turnId || callId || 'live'
@@ -225,7 +383,7 @@ export class MemorySession {
 
   async #confirm(draft, turnId, { callId } = {}) {
     const params = operationParams(draft)
-    const id = callId || undefined
+    const id = this.statusId(callId)
     const started = performance.now()
     // Coalesce concurrent calls while in flight; retries are unrestricted.
     if (!draft.attempt || !draft.inFlight) {

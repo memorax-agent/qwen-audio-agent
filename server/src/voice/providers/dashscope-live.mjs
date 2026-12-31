@@ -1,11 +1,17 @@
 import { config } from '../../core/config.mjs'
 import { providerRuntimeConfiguration } from './runtime-configuration.mjs'
-import { realtimeModelCatalog, resolveRealtimeModelProfile } from '../../../../shared/realtime-model-catalog.mjs'
+import {
+  DASHSCOPE_AUDIO_31_LIVE_MODEL,
+  DASHSCOPE_AUDIO_4_LIVE_MODEL,
+  realtimeModelCatalog,
+  resolveRealtimeModelProfile,
+} from '../../../../shared/realtime-model-catalog.mjs'
 import { buildLiveFrontendInstructions } from '../../frontend/frontend-tools.mjs'
 import { buildRecentConversationContext } from '../../conversation/frontend-agent-context.mjs'
 import { RealtimeConfigurationError } from '../realtime-errors.mjs'
-import { name as AGENT_MEMORY_TOOL_NAME } from '../../agent-memory/tools.mjs'
 import { createQwenLiveProtocol } from './qwen-live-protocol.mjs'
+
+const AGENT_MEMORY_TOOL_NAME = 'agent_memory'
 
 function liveMemoryTools(agentContext = {}) {
   const configured = Array.isArray(agentContext?.frontend?.tools)
@@ -24,12 +30,12 @@ function liveMemoryTools(agentContext = {}) {
 const connection = providerRuntimeConfiguration('dashscope-live', { provider: 'dashscope' })
 const modelProfile = () => resolveRealtimeModelProfile(connection.model, 'dashscope', config.realtimeModelCatalogs)
 
-// The endpoint model selects the Live service. session.model selects its voice
-// model; keep that wire detail inside this adapter, not as a second UI setting.
-const LIVE_SERVICE_MODEL = 'qwen-audio-3.1-live'
+// The endpoint model selects the Live service. Legacy 3.1-live also requires
+// session.model (4.0-realtime-preview), whereas 4-live rejects session.model.
+const LIVE_SERVICE_MODEL = DASHSCOPE_AUDIO_31_LIVE_MODEL
 const LIVE_VOICE_MODEL = 'qwen-audio-4.0-realtime-preview'
 
-export function qwenLiveUrl(endpoint) {
+export function qwenLiveUrl(endpoint, model = LIVE_SERVICE_MODEL) {
   let url
   try { url = new URL(endpoint) } catch {
     throw new RealtimeConfigurationError('Qwen Live 需要完整的业务空间 WebSocket 服务地址，请配置 QWEN_AUDIO_REALTIME_URL')
@@ -41,7 +47,7 @@ export function qwenLiveUrl(endpoint) {
     || url.pathname.endsWith('/realtime')) {
     throw new RealtimeConfigurationError('Qwen Live 需要业务空间专属 /api-ws/v1/live 地址，不是 Realtime 地址')
   }
-  url.searchParams.set('model', LIVE_SERVICE_MODEL)
+  url.searchParams.set('model', String(model || '').trim() || LIVE_SERVICE_MODEL)
   return url.toString()
 }
 
@@ -79,9 +85,9 @@ export const dashscopeLiveProvider = {
   isConfigured: () => connection.configured && Boolean(connection.endpoint),
   missingConfigurationMessage: '请配置 Qwen Live 的 API Key 与业务空间专属 WebSocket 服务地址',
   connectTimeoutMessage: '连接 Qwen Audio Live 超时',
-  url: () => qwenLiveUrl(connection.endpoint),
+  url: () => qwenLiveUrl(connection.endpoint, dashscopeLiveProvider.model() || LIVE_SERVICE_MODEL),
   headers: () => ({ Authorization: `Bearer ${connection.credential}` }),
-  validateSessionOptions: () => qwenLiveUrl(connection.endpoint),
+  validateSessionOptions: () => qwenLiveUrl(connection.endpoint, dashscopeLiveProvider.model() || LIVE_SERVICE_MODEL),
   classifyError: message => {
     if (/unexpected server response: (?:401|403)|invalid[_ -]?api[_ -]?key|unauthorized|model[_ -]?not[_ -]?found|invalid_session_configuration/i.test(message)) return 'fatal'
     if (/unexpected server response: 429|too many .*sessions|concurrent[_ -]?sessions?/i.test(message)) return 'capacity_busy'
@@ -89,13 +95,15 @@ export const dashscopeLiveProvider = {
     return 'other'
   },
   buildSession: ({ agentContext = {}, sessionOptions = {} } = {}) => {
+    const liveModel = dashscopeLiveProvider.model() || LIVE_SERVICE_MODEL
+    const proactiveRecall = Boolean(config.agentMemoryProactiveRecall && liveModel === DASHSCOPE_AUDIO_4_LIVE_MODEL)
     const tools = liveMemoryTools(agentContext)
     return {
       instructions: [
-        buildLiveFrontendInstructions(agentContext, { frontendTools: tools.length > 0 }),
+        buildLiveFrontendInstructions(agentContext, { frontendTools: tools.length > 0, proactiveRecall }),
         buildRecentConversationContext(agentContext.recentMessages),
       ].filter(Boolean).join('\n\n'),
-      model: LIVE_VOICE_MODEL,
+      ...(liveModel === DASHSCOPE_AUDIO_4_LIVE_MODEL ? {} : { model: LIVE_VOICE_MODEL }),
       voice: String(sessionOptions.voice || '').trim() || dashscopeLiveProvider.voice(),
       modalities: ['text', 'audio'],
       turn_detection: { type: 'duplex' },

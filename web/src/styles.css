@@ -667,41 +667,149 @@ header .ghost.active { color: white; border-color: #785cf480; background: #785cf
 }
 
 .hero { flex: 0 0 auto; text-align: center; }
-.memory-status {
+.memory-dock {
+  position: fixed;
+  top: calc(50dvh + 34px);
+  right: 20px;
+  transform: translateY(-50%);
+  z-index: 24;
+  width: 332px;
+  max-height: calc(100dvh - 116px);
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin: 8px auto;
-  padding: 9px 14px;
-  width: fit-content;
-  max-width: min(100%, 640px);
-  max-height: 18vh;
-  overflow: auto;
-  flex-shrink: 0;
-  border-radius: 12px;
-  background: #8e7ed016;
-  font-size: 13px;
-  overflow-wrap: anywhere;
+  flex-direction: column;
+  gap: 8px;
 }
-.memory-status strong { white-space: nowrap; color: #7156b9; }
-.memory-op-card {
+.memory-dock-head {
   flex: 0 0 auto;
-  width: calc(100% - 32px);
-  margin: 4px 0 9px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 11px;
+  border: 1px solid #8e7ed033;
+  border-radius: 12px;
+  background: rgba(18, 17, 29, 0.88);
+  backdrop-filter: blur(14px);
+}
+.memory-dock-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #e2ddf7;
+  font-size: 12px;
+}
+.memory-dock-title i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9a7dff;
+  box-shadow: 0 0 10px #9a7dff99;
+}
+.memory-dock-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #8069ef24;
+  color: #c7b8ff;
+  font-size: 10px;
+  font-weight: 600;
+}
+.memory-dock-latest {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.memory-dock-history-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.memory-dock-toggle {
+  flex: 0 0 auto;
+  width: 100%;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid #8e7ed03d;
+  border-radius: 12px;
+  background: rgba(20, 19, 32, 0.9);
+  color: #cfc8ee;
+  font-size: 12px;
+  font-weight: 500;
+  backdrop-filter: blur(14px);
+  transition: border-color .16s, background .16s, color .16s;
+}
+.memory-dock-toggle:hover {
+  border-color: #9e8bf077;
+  background: rgba(28, 25, 46, 0.95);
+  color: #f1eeff;
+}
+.memory-dock-toggle.expanded {
+  border-color: #9e8bf066;
+  background: rgba(26, 23, 44, 0.95);
+}
+.memory-dock-toggle-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.memory-dock-toggle-meta em {
+  font-style: normal;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #ffffff12;
+  color: #c7b8ff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.memory-dock-toggle-meta i {
+  font-style: normal;
+  color: #9a93b3;
+  font-size: 11px;
+}
+.memory-dock-history {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+.memory-dock article.memory-op-card {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  align-self: stretch;
   padding: 10px 13px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   border: 1px solid #8e7ed04a;
   border-radius: 14px;
-  background: linear-gradient(125deg, #181529, #12131c);
+  background: linear-gradient(125deg, #181529f2, #12131cf2);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(16px);
   color: #dfdbf0;
   font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
   animation: task-in .2s ease-out both;
 }
+.memory-dock article.memory-op-card.is-history {
+  opacity: .88;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+}
+.memory-dock article.memory-op-card.is-history:hover {
+  opacity: 1;
+}
 .memory-op-card.completed { border-color: #50dfab55; }
+.memory-op-card.running { border-color: #9e8bf088; }
 .memory-op-card.warn { border-color: #efb56966; }
 .memory-op-card.confirm_required { border-color: #a992ff77; }
 .memory-op-head {
@@ -718,6 +826,10 @@ header .ghost.active { color: white; border-color: #785cf480; background: #785cf
   font-size: 10px;
   font-weight: 600;
   letter-spacing: .04em;
+}
+.memory-op-card.is-history .memory-op-badge {
+  background: #ffffff10;
+  color: #a9a4bc;
 }
 .memory-op-action {
   color: #f0edff;
@@ -819,9 +931,45 @@ header .ghost.active { color: white; border-color: #785cf480; background: #785cf
   font: 11px/1.45 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
   white-space: pre-wrap;
 }
-.desktop-light-surface .memory-op-card {
-  background: #f5f3fb;
+@media (max-width: 1480px) and (min-width: 961px) {
+  .app.has-memory-dock:not(.desktop-conversation-panel) .workspace {
+    width: min(760px, calc(100% - 388px));
+    margin-left: auto;
+    margin-right: 368px;
+  }
+}
+@media (max-width: 960px) {
+  .memory-dock {
+    top: calc(50dvh + 34px);
+    right: 12px;
+    transform: translateY(-50%);
+    width: min(300px, calc(100vw - 24px));
+    max-height: 52dvh;
+  }
+}
+.desktop-light-surface .memory-dock {
+  top: calc(50dvh + 28px);
+  right: 12px;
+  transform: translateY(-50%);
+  width: min(296px, calc(100% - 24px));
+  max-height: 52dvh;
+}
+.desktop-light-surface .memory-dock-head,
+.desktop-light-surface .memory-dock-toggle {
+  background: #f5f3fbf0;
   border-color: #7c67d638;
+  color: #2b2740;
+}
+.desktop-light-surface .memory-dock-title { color: #241e3c; }
+.desktop-light-surface .memory-dock-count,
+.desktop-light-surface .memory-dock-toggle-meta em {
+  background: #7c67d61a;
+  color: #5542a8;
+}
+.desktop-light-surface .memory-dock article.memory-op-card {
+  background: #f5f3fbf5;
+  border-color: #7c67d638;
+  box-shadow: 0 10px 24px rgba(34, 24, 72, 0.12);
   color: #2b2740;
 }
 .desktop-light-surface .memory-op-action { color: #241e3c; }
@@ -2017,7 +2165,7 @@ article.user .message-body .inline-code { background: #5e44c9; color: #f0eaff; }
 .app.with-workspaces > header { flex-shrink: 0; }
 .app.with-workspaces > .workspace { flex: 1; height: auto; padding-bottom: 6px; }
 .app.with-workspaces .multimodal-composer { margin-bottom: 6px; }
-.app[data-codex="true"] > :is(header, .workspace), .codex-sessions-panel[hidden] { display: none; }
+.app[data-codex="true"] > :is(header, .workspace, .memory-dock), .codex-sessions-panel[hidden] { display: none; }
 .workspace-tabs {
   flex: none; margin: 0 auto; width: min(760px, 100%); display: flex;
   gap: 6px; padding: 5px 16px 7px; border-top: 1px solid #ffffff10;

@@ -58,6 +58,7 @@ export class LiveMemory {
 
   intercept(event, context, deliver) {
     const { runtime, pending, turns } = this.session
+    if (runtime.delegationIntercept === false) return null
     const continuous = this.session.isContinuousDuplex?.() === true
     const generation = context.turnGeneration ?? turns.turnGeneration
     const scope = this.#seenFor(context.turnId, continuous)
@@ -124,7 +125,7 @@ export class LiveMemory {
       recordOutput?.(content)
       const durationMs = Math.round(performance.now() - started)
       const status = memoryStatus(output, effectiveTurnId, {
-        id: event.delegationId,
+        id: session.statusId(event.delegationId),
         action: 'search',
         params: operationParams(op),
         result: content,

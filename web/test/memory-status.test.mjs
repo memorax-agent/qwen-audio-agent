@@ -4,6 +4,7 @@ import {
   memoryActionLabel,
   memoryOperationParams,
   memoryStatusLabel,
+  partitionMemoryOperations,
   upsertMemoryOperation,
 } from '../src/realtime/memory-status.js'
 
@@ -80,4 +81,46 @@ test('memory action labels, params extraction and operation upserts track interc
   assert.equal(ops[1].result, '已完成，记忆已保存。')
   assert.equal(ops[1].durationMs, 310)
   assert.equal(ops[1].createdAt, 2000)
+})
+
+test('partitionMemoryOperations keeps the newest card on top and older cards in reverse-chronological history', () => {
+  assert.deepEqual(partitionMemoryOperations([]), { latest: null, history: [] })
+
+  let ops = upsertMemoryOperation([], {
+    id: 'op-1',
+    action: 'search',
+    status: 'found',
+    params: { query: '咖啡' },
+  }, 1000)
+  assert.equal(partitionMemoryOperations(ops).latest.id, 'op-1')
+  assert.deepEqual(partitionMemoryOperations(ops).history, [])
+
+  ops = upsertMemoryOperation(ops, {
+    id: 'op-2',
+    action: 'remember',
+    status: 'saving',
+    params: { content: '喜欢乌龙茶' },
+  }, 2000)
+  ops = upsertMemoryOperation(ops, {
+    id: 'op-3',
+    action: 'search',
+    status: 'candidates',
+    params: { query: 'DeepSeek' },
+  }, 3000)
+
+  const partitioned = partitionMemoryOperations(ops)
+  assert.equal(partitioned.latest.id, 'op-3')
+  assert.deepEqual(partitioned.history.map(item => item.id), ['op-2', 'op-1'])
+
+  // Updating the latest card in place keeps it as latest with the same key
+  ops = upsertMemoryOperation(ops, {
+    id: 'op-3',
+    action: 'search',
+    status: 'found',
+    params: { query: 'DeepSeek' },
+  }, 3400)
+  const updated = partitionMemoryOperations(ops)
+  assert.equal(updated.latest.id, 'op-3')
+  assert.equal(updated.latest.status, 'found')
+  assert.deepEqual(updated.history.map(item => item.id), ['op-2', 'op-1'])
 })

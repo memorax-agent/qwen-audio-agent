@@ -488,6 +488,18 @@ export class RealtimeFrontend {
     this.audioInputStarted = true
   }
 
+  setAudioHold(held) {
+    this.protocol.setAudioHold?.(Boolean(held))
+  }
+
+  sendCommentary(content) {
+    if (!this.ready || this.ws?.readyState !== WebSocket.OPEN) return false
+    if (typeof this.protocol.commentaryAppend !== 'function') return false
+    const payload = this.protocol.commentaryAppend(content)
+    if (!payload) return false
+    return Boolean(this.send(payload, { correlate: false }))
+  }
+
   appendImage(image) {
     if (this.transportCapabilities?.imageBufferInput !== true) {
       return false

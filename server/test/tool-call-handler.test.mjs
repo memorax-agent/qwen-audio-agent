@@ -3418,3 +3418,54 @@ test('cancelled memory lookup settles its function call without requesting speec
   assert.equal(kit.outputs[0][3].createResponse, false)
   assert.equal(kit.ensuredResponses.length, 0)
 })
+
+test('reused provider call_id executes again after a connection change or resetConnection while deduplicating within one connection', async () => {
+  let executions = 0
+  const { memoryToolSource } = await import('../src/agent-memory/tools.mjs')
+  const source = memoryToolSource({
+    handleTool: async args => {
+      executions += 1
+      return { status: 'found', query: args.query, execution: executions }
+    },
+  })
+  const kit = harness({ frontendToolSources: [source] })
+  const frontend = kit.handler.getFrontend()
+  frontend.connectionId = 'conn-1'
+  await kit.handler.handle({
+    call_id: 'f0:call_1',
+    name: 'agent_memory',
+    arguments: JSON.stringify({ action: 'search', query: 'first' }),
+  }, { turnId: 'turn-one', turnGeneration: 1 })
+  // Duplicate call_id on the same connection is ignored.
+  await kit.handler.handle({
+    call_id: 'f0:call_1',
+    name: 'agent_memory',
+    arguments: JSON.stringify({ action: 'search', query: 'duplicate' }),
+  }, { turnId: 'turn-one', turnGeneration: 1 })
+  assert.equal(executions, 1)
+
+  // New connection reusing f0:call_1 executes normally even without resetConnection().
+  frontend.connectionId = 'conn-2'
+  await kit.handler.handle({
+    call_id: 'f0:call_1',
+    name: 'agent_memory',
+    arguments: JSON.stringify({ action: 'search', query: 'after-reconnect' }),
+  }, { turnId: 'turn-one', turnGeneration: 1 })
+  assert.equal(executions, 2)
+
+  // resetConnection() also clears call_id deduplication when connectionId is absent.
+  delete frontend.connectionId
+  await kit.handler.handle({
+    call_id: 'f0:call_1',
+    name: 'agent_memory',
+    arguments: JSON.stringify({ action: 'search', query: 'no-conn-1' }),
+  }, { turnId: 'turn-one', turnGeneration: 1 })
+  assert.equal(executions, 3)
+  kit.handler.resetConnection()
+  await kit.handler.handle({
+    call_id: 'f0:call_1',
+    name: 'agent_memory',
+    arguments: JSON.stringify({ action: 'search', query: 'no-conn-2' }),
+  }, { turnId: 'turn-one', turnGeneration: 1 })
+  assert.equal(executions, 4)
+})

@@ -320,6 +320,16 @@ export const config = {
   agentMemoryAutoIngest: /^(true|1|on)$/i.test(process.env.AGENT_MEMORY_AUTO_INGEST || ''),
   agentMemoryDedupe: /^(true|1|on)$/i.test(process.env.AGENT_MEMORY_DEDUPE || ''),
   agentMemoryWriteGuard: !/^(false|0|off)$/i.test(process.env.AGENT_MEMORY_WRITE_GUARD || ''),
+  agentMemoryDelegationIntercept: !/^(false|0|off)$/i.test(process.env.AGENT_MEMORY_DELEGATION_INTERCEPT || ''),
+  agentMemoryProactiveRecall: /^(true|1|on)$/i.test(process.env.AGENT_MEMORY_PROACTIVE_RECALL || ''),
+  agentMemoryAsrModel: (process.env.AGENT_MEMORY_ASR_MODEL || 'paraformer-realtime-v2').trim(),
+  agentMemoryAsrUrl: (process.env.AGENT_MEMORY_ASR_URL || 'wss://dashscope.aliyuncs.com/api-ws/v1/inference').trim(),
+  agentMemoryAsrApiKey: (
+    process.env.AGENT_MEMORY_ASR_API_KEY
+    || process.env.DASHSCOPE_API_KEY
+    || process.env.QWEN_AUDIO_REALTIME_API_KEY
+    || ''
+  ).trim(),
   agentMemoryDebugRecall: /^(true|1|on)$/i.test(process.env.AGENT_MEMORY_DEBUG_RECALL || ''),
   memoraxBaseUrl: (process.env.MEMORAX_BASE_URL || '').trim(),
   memoraxTlsServername: (process.env.MEMORAX_TLS_SERVERNAME || '').trim(),

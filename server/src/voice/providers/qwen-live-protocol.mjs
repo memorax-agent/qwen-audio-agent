@@ -91,6 +91,7 @@ export function createQwenLiveProtocol({
   let lastInputAt = -Infinity
   let lastInputDurationMs = 0
   let inputMuted = false
+  let audioHeld = false
   let pendingMuteId = ''
   let muteAcknowledged = false
   let inputGeneration = 0
@@ -162,6 +163,7 @@ export function createQwenLiveProtocol({
     audioClock = undefined
     pendingMuteId = ''
     muteAcknowledged = false
+    audioHeld = false
     inputGeneration++
     outputGeneration++
     input = output = null
@@ -195,7 +197,7 @@ export function createQwenLiveProtocol({
     // media timeline. Fill gaps until the service confirms it owns the muted
     // timeline; never synthesize a user utterance or duplicate microphone PCM.
     audioClock = setInterval(() => {
-      if (muteAcknowledged) return
+      if (muteAcknowledged || audioHeld) return
       if (Date.now() - lastInputAt < Math.max(AUDIO_CLOCK_MS, lastInputDurationMs) + INPUT_CLOCK_JITTER_MS) return
       try {
         if (!send({ type: 'session.input_audio.append', audio: SILENT_AUDIO }, { audio: true, correlate: false })) cleanup()
@@ -380,10 +382,19 @@ export function createQwenLiveProtocol({
     },
     sessionClose: () => { cleanup(); return { type: 'session.close' } },
     audioAppend: audio => {
-      if (closed || inputMuted) return null
+      if (closed || inputMuted || audioHeld) return null
       lastInputAt = Date.now()
       lastInputDurationMs = Buffer.from(typeof audio === 'string' ? audio : '', 'base64').length / 32
       return { type: 'session.input_audio.append', audio }
+    },
+    setAudioHold: held => {
+      audioHeld = Boolean(held)
+    },
+    commentaryAppend: content => {
+      if (closed) return null
+      const body = text(content)
+      if (!body) return null
+      return { type: 'session.commentary.append', content: body }
     },
     inputMute: () => {
       inputMuted = true

@@ -21,6 +21,7 @@ import { SessionConversationHistory } from './session-conversation-history.mjs'
 import { SessionDigestPool } from '../conversation/session-digest.mjs'
 import { SessionSummariser } from '../conversation/session-summariser.mjs'
 import {
+  createOpenAiCompatibleStreamCall,
   createOpenAiCompatibleTextCall,
 } from '../core/llm/openai-compatible-chat.mjs'
 import {
@@ -318,6 +319,13 @@ const optionalModules = factories.map(create => create({
     apiKey: config.agentMemoryRouterApiKey || config.memoryApiKey,
     model: config.agentMemoryRouterModel,
     timeoutMs: 2500,
+    extraBody: { enable_thinking: false },
+  }),
+  streamClassifyMemory: config.agentMemoryRouterModel && createOpenAiCompatibleStreamCall({
+    baseUrl: config.agentMemoryRouterBaseUrl || config.memoryBaseUrl,
+    apiKey: config.agentMemoryRouterApiKey || config.memoryApiKey,
+    model: config.agentMemoryRouterModel,
+    timeoutMs: 3500,
     extraBody: { enable_thinking: false },
   }),
   workBackend, agent, backendRuntime, taskManager,

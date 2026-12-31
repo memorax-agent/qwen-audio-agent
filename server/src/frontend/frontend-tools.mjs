@@ -198,19 +198,21 @@ export function buildLiveFrontendInstructions(agentContext = {}, options = {}) {
   return composeFrontendInstructions(agentContext, [loadLiveFrontendPrompt()], {
     native: true,
     frontendTools: options.frontendTools === true,
+    proactiveRecall: options.proactiveRecall === true,
   })
 }
 
 function composeFrontendInstructions(agentContext, instructions, options = false) {
   const native = typeof options === 'boolean' ? options : options?.native === true
   const frontendTools = typeof options === 'object' && options?.frontendTools === true
+  const proactiveRecall = typeof options === 'object' && options?.proactiveRecall === true
   return [
     ...instructions,
     '# Assistant Profile',
     '<assistant_profile authority="persona_only">',
     resolveAssistantProfile(agentContext),
     '</assistant_profile>',
-    ...optionalFrontendFeatures.map(feature => feature.context?.(agentContext, { native, frontendTools })).filter(Boolean),
+    ...optionalFrontendFeatures.map(feature => feature.context?.(agentContext, { native, frontendTools, proactiveRecall })).filter(Boolean),
     buildFrontendContext(agentContext),
   ].join('\n\n')
 }
